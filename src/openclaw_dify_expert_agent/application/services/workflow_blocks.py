@@ -1,14 +1,26 @@
 from __future__ import annotations
 
+from collections.abc import Iterable
 from typing import Any
 
 from openclaw_dify_expert_agent.domain.models import ProbeResult, ProbeStatus
 from openclaw_dify_expert_agent.infrastructure.dify.client import DifyClient
+from openclaw_dify_expert_agent.infrastructure.dify.block_catalog import (
+    KNOWN_DIFY_WORKFLOW_BLOCK_TYPES,
+    normalize_block_types,
+)
 
 
 class WorkflowBlockCatalogService:
-    def __init__(self, dify: DifyClient) -> None:
+    def __init__(
+        self,
+        dify: DifyClient,
+        fallback_block_types: Iterable[str] | None = None,
+    ) -> None:
         self._dify = dify
+        self._fallback_block_types = normalize_block_types(
+            fallback_block_types or KNOWN_DIFY_WORKFLOW_BLOCK_TYPES
+        )
 
     def list_block_types(self, app_id: str) -> tuple[ProbeResult, list[str]]:
         login_probe = self._dify.login()
@@ -16,12 +28,36 @@ class WorkflowBlockCatalogService:
             raise RuntimeError(login_probe.detail)
 
         probe, payload = self._dify.list_default_workflow_block_configs(app_id)
-        if probe.status == ProbeStatus.ERROR or payload is None:
+        extracted = self._extract_block_types(payload or {})
+
+        if extracted:
+            block_types = normalize_block_types(extracted)
+            probe.metadata["count"] = len(block_types)
+            probe.metadata["source"] = "dify_api"
+            return probe, block_types
+
+        if not self._fallback_block_types:
             return probe, []
 
-        block_types = sorted(self._extract_block_types(payload))
-        probe.metadata["count"] = len(block_types)
-        return probe, block_types
+        detail = (
+            f"{probe.detail} Falling back to the built-in workflow block catalog."
+            if probe.detail
+            else "Falling back to the built-in workflow block catalog."
+        )
+        fallback_probe = ProbeResult(
+            name=probe.name,
+            status=ProbeStatus.WARN,
+            detail=detail,
+            metadata={
+                **probe.metadata,
+                "count": len(self._fallback_block_types),
+                "source": "fallback_catalog",
+                "fallback_reason": "empty_api_payload"
+                if probe.status != ProbeStatus.ERROR
+                else "api_error",
+            },
+        )
+        return fallback_probe, self._fallback_block_types
 
     def get_block_config(
         self,

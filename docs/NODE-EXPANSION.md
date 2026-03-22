@@ -12,11 +12,15 @@ assembler that can cover the same block surface available in the Dify console.
 - The project can now inspect real Dify workflow block definitions through:
   - `ocde list-workflow-block-types`
   - `ocde get-workflow-block-config`
+- When the Dify version returns an empty block list endpoint, the project falls back
+  to a built-in portable catalog, normalizes common frontend aliases to backend
+  node types, and still snapshots each block config independently.
 
 ## Recommended build order
 
 1. Discovery layer
-   - Enumerate block types from real Dify.
+   - Enumerate block types from real Dify when available.
+   - Fall back to the built-in catalog when the list endpoint is empty or unavailable.
    - Capture default config for each block type.
    - Persist sample payloads per Dify version.
 2. Internal workflow model

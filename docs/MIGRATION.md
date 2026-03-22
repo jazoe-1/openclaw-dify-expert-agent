@@ -21,6 +21,8 @@ Dify settings resolve in this order:
 1. `DIFY_CONSOLE_TOKEN`
 2. `DIFY_EMAIL` + `DIFY_PASSWORD`
 3. `DIFY_BASE_URL`
+4. Optional workflow block catalog extension through `DIFY_WORKFLOW_BLOCK_CATALOG_PATH`
+   and `DIFY_EXTRA_WORKFLOW_BLOCK_TYPES`
 
 ## Move to another machine
 
@@ -36,6 +38,12 @@ Dify settings resolve in this order:
 `ocde install-skill` writes a local install manifest into the OpenClaw workspace skill directory.
 That manifest stores the runtime path for the current machine. After moving the project, rerun
 `ocde install-skill` so the manifest points at the new checkout and interpreter.
+
+## Snapshot artifacts
+
+`ocde snapshot-workflow-blocks` writes discovery output under `snapshots/` in the project
+workspace. These files are local runtime artifacts for analysis and regression comparison and
+are excluded from Git so they do not couple the repository to one machine or one Dify instance.
 
 ## Example commands
 

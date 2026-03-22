@@ -1,9 +1,9 @@
 from __future__ import annotations
 
-from typing import Any
 from pathlib import Path
+from typing import Any
 
-from pydantic import Field, SecretStr, field_validator, model_validator
+from pydantic import SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 from openclaw_dify_expert_agent.infrastructure.config.discovery import (
@@ -38,6 +38,8 @@ class Settings(BaseSettings):
     dify_password: SecretStr | None = None
     dify_console_token: SecretStr | None = None
     dify_login_timeout_seconds: int = 15
+    dify_workflow_block_catalog_path: Path | None = None
+    dify_extra_workflow_block_types: str | None = None
 
     @field_validator(
         "openclaw_home",
@@ -45,6 +47,7 @@ class Settings(BaseSettings):
         "openclaw_repo_path",
         "openclaw_workspace_path",
         "openclaw_config_path",
+        "dify_workflow_block_catalog_path",
         mode="before",
     )
     @classmethod
@@ -59,6 +62,14 @@ class Settings(BaseSettings):
     @field_validator("openclaw_cli_command", mode="before")
     @classmethod
     def _normalize_command(cls, value: Any) -> Any:
+        if value in (None, ""):
+            return None
+        normalized = str(value).strip()
+        return normalized or None
+
+    @field_validator("dify_extra_workflow_block_types", mode="before")
+    @classmethod
+    def _normalize_optional_string(cls, value: Any) -> Any:
         if value in (None, ""):
             return None
         normalized = str(value).strip()
@@ -101,3 +112,13 @@ class Settings(BaseSettings):
     @property
     def log_dir(self) -> Path:
         return self.project_root / "logs"
+
+    @property
+    def extra_workflow_block_types(self) -> list[str]:
+        if not self.dify_extra_workflow_block_types:
+            return []
+        return [
+            item.strip()
+            for item in self.dify_extra_workflow_block_types.split(",")
+            if item.strip()
+        ]

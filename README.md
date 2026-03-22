@@ -50,6 +50,7 @@ environment variables first and then auto-discovers a reasonable OpenClaw layout
 - Dify target resolution:
   - `DIFY_BASE_URL`
   - `DIFY_CONSOLE_TOKEN` or `DIFY_EMAIL` + `DIFY_PASSWORD`
+  - Optional workflow block catalog extension via `DIFY_WORKFLOW_BLOCK_CATALOG_PATH` or `DIFY_EXTRA_WORKFLOW_BLOCK_TYPES`
 
 ## Real validation
 
@@ -66,6 +67,22 @@ Use a real Dify app to inspect the workflow node surface exposed by the current 
 ```powershell
 .venv\Scripts\ocde list-workflow-block-types --app-id <app-id> --json
 .venv\Scripts\ocde get-workflow-block-config --app-id <app-id> --block-type llm --json
+.venv\Scripts\ocde snapshot-workflow-blocks --app-id <app-id>
+```
+
+If the Dify backend does not return a populated block-type list, the project falls back to
+its built-in portable catalog of known workflow node types and then fetches each node's
+default config individually. Snapshot output is written to `snapshots/` as a local runtime
+artifact and is intentionally excluded from Git.
+
+The fallback catalog stores canonical backend node types and normalizes common frontend
+labels such as `http -> http-request` and `knowledge-base -> knowledge-index`.
+
+You can extend the fallback catalog without changing code:
+
+```powershell
+$env:DIFY_EXTRA_WORKFLOW_BLOCK_TYPES="my-custom-node,another-node"
+$env:DIFY_WORKFLOW_BLOCK_CATALOG_PATH="C:\path\to\workflow-blocks.json"
 ```
 
 ## Migration

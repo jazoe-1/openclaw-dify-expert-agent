@@ -1,0 +1,231 @@
+{
+  "app_name": "Example Spec Workflow",
+  "description": "Example generic workflow spec for ocde build-workflow-from-spec",
+  "validation_query": "Say hello in one sentence.",
+  "publish": false,
+  "graph": {
+    "nodes": [
+      {
+        "id": "start",
+        "data": {
+          "title": "Start",
+          "desc": "Receive user input",
+          "type": "start",
+          "variables": [
+            {
+              "label": "User Input",
+              "variable": "query",
+              "type": "paragraph",
+              "required": true,
+              "max_length": 256,
+              "options": []
+            }
+          ],
+          "selected": false
+        },
+        "position": {
+          "x": 80,
+          "y": 160
+        },
+        "positionAbsolute": {
+          "x": 80,
+          "y": 160
+        },
+        "sourcePosition": "right",
+        "targetPosition": "left",
+        "type": "custom",
+        "width": 241,
+        "height": 95,
+        "selected": false
+      },
+      {
+        "id": "llm_1",
+        "data": {
+          "title": "LLM Reply",
+          "desc": "Generate answer",
+          "type": "llm",
+          "selected": false,
+          "model": {
+            "provider": "langgenius/ollama/ollama",
+            "name": "qwen3:8b",
+            "mode": "chat",
+            "completion_params": {
+              "temperature": 0.2
+            }
+          },
+          "prompt_template": [
+            {
+              "role": "system",
+              "text": "You are a concise assistant.",
+              "jinja2_text": null
+            },
+            {
+              "role": "user",
+              "text": "{{#start.query#}}",
+              "jinja2_text": null
+            }
+          ],
+          "prompt_config": {
+            "jinja2_variables": []
+          },
+          "context": {
+            "enabled": false,
+            "variable_selector": null
+          },
+          "memory": null,
+          "vision": {
+            "enabled": false,
+            "configs": {
+              "variable_selector": [
+                "sys",
+                "files"
+              ],
+              "detail": "high"
+            }
+          },
+          "structured_output": null,
+          "structured_output_enabled": false,
+          "reasoning_format": "tagged"
+        },
+        "position": {
+          "x": 380,
+          "y": 160
+        },
+        "positionAbsolute": {
+          "x": 380,
+          "y": 160
+        },
+        "sourcePosition": "right",
+        "targetPosition": "left",
+        "type": "custom",
+        "width": 241,
+        "height": 105,
+        "selected": false
+      },
+      {
+        "id": "end_1",
+        "data": {
+          "title": "End",
+          "desc": "Return final answer",
+          "type": "end",
+          "outputs": [
+            {
+              "variable": "text",
+              "value_selector": [
+                "llm_1",
+                "text"
+              ],
+              "value_type": "string"
+            }
+          ],
+          "selected": false
+        },
+        "position": {
+          "x": 680,
+          "y": 160
+        },
+        "positionAbsolute": {
+          "x": 680,
+          "y": 160
+        },
+        "sourcePosition": "right",
+        "targetPosition": "left",
+        "type": "custom",
+        "width": 241,
+        "height": 95,
+        "selected": false
+      }
+    ],
+    "edges": [
+      {
+        "id": "start-source-llm_1-target",
+        "type": "custom",
+        "source": "start",
+        "target": "llm_1",
+        "sourceHandle": "source",
+        "targetHandle": "target",
+        "data": {
+          "sourceType": "start",
+          "targetType": "llm",
+          "isInLoop": false
+        },
+        "zIndex": 0
+      },
+      {
+        "id": "llm_1-source-end_1-target",
+        "type": "custom",
+        "source": "llm_1",
+        "target": "end_1",
+        "sourceHandle": "source",
+        "targetHandle": "target",
+        "data": {
+          "sourceType": "llm",
+          "targetType": "end",
+          "isInLoop": false
+        },
+        "zIndex": 0
+      }
+    ],
+    "viewport": {
+      "x": 0,
+      "y": 0,
+      "zoom": 1
+    }
+  },
+  "features": {
+    "opening_statement": "",
+    "suggested_questions": [],
+    "suggested_questions_after_answer": {
+      "enabled": false
+    },
+    "text_to_speech": {
+      "enabled": false,
+      "voice": "",
+      "language": ""
+    },
+    "speech_to_text": {
+      "enabled": false
+    },
+    "retriever_resource": {
+      "enabled": false
+    },
+    "sensitive_word_avoidance": {
+      "enabled": false
+    },
+    "file_upload": {
+      "image": {
+        "enabled": false,
+        "number_limits": 3,
+        "transfer_methods": [
+          "local_file",
+          "remote_url"
+        ]
+      },
+      "enabled": false,
+      "allowed_file_types": [
+        "image"
+      ],
+      "allowed_file_extensions": [
+        ".JPG",
+        ".JPEG",
+        ".PNG",
+        ".GIF",
+        ".WEBP",
+        ".SVG"
+      ],
+      "allowed_file_upload_methods": [
+        "local_file",
+        "remote_url"
+      ],
+      "number_limits": 3,
+      "fileUploadConfig": {
+        "file_size_limit": 15,
+        "batch_count_limit": 5,
+        "image_file_size_limit": 10,
+        "video_file_size_limit": 100,
+        "audio_file_size_limit": 50,
+        "workflow_file_upload_limit": 10
+      }
+    }
+  }
+}
