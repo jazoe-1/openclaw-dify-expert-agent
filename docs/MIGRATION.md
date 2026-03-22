@@ -21,7 +21,8 @@ Dify settings resolve in this order:
 1. `DIFY_CONSOLE_TOKEN`
 2. `DIFY_EMAIL` + `DIFY_PASSWORD`
 3. `DIFY_BASE_URL`
-4. Optional workflow block catalog extension through `DIFY_WORKFLOW_BLOCK_CATALOG_PATH`
+4. Optional `DIFY_WORKFLOW_SERVICE_API_BASE_URL` for workflow self-calls from inside Docker
+5. Optional workflow block catalog extension through `DIFY_WORKFLOW_BLOCK_CATALOG_PATH`
    and `DIFY_EXTRA_WORKFLOW_BLOCK_TYPES`
 
 ## Move to another machine
@@ -29,9 +30,10 @@ Dify settings resolve in this order:
 1. Clone the repository to the new machine.
 2. Create a new virtual environment and run `pip install -e .[dev]`.
 3. Set the new OpenClaw and Dify environment variables for that machine.
-4. Run `ocde health --json`.
-5. Run `ocde install-skill`.
-6. Run a real workflow build and validation before handing the skill to users.
+4. If Dify workflows need to call Dify service APIs from inside Docker, set `DIFY_WORKFLOW_SERVICE_API_BASE_URL` to a hostname reachable from the container, for example `http://host.docker.internal`.
+5. Run `ocde health --json`.
+6. Run `ocde install-skill`.
+7. Run a real workflow build and validation before handing the skill to users.
 
 ## Important note about the installed skill
 
@@ -54,4 +56,6 @@ python -m venv .venv
 .venv\Scripts\ocde health --json
 .venv\Scripts\ocde install-skill
 .venv\Scripts\ocde build-minimal-workflow --name "Smoke Test" --query "Say hello in one sentence." --json
+$env:DIFY_WORKFLOW_SERVICE_API_BASE_URL="http://host.docker.internal"
+.venv\Scripts\ocde validate-sample-knowledge-base --sample-path .\examples\knowledge\ocde-sample.txt --app-name "Knowledge API Validation Workflow" --query "What is the project codename?" --workflow-mode api-retrieval --publish-workflow --json
 ```

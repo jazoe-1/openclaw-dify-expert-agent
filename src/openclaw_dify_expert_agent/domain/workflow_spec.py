@@ -17,6 +17,8 @@ class WorkflowSpec:
     marked_comment: str = "created by ocde workflow spec service"
     environment_variables: list[dict[str, Any]] = field(default_factory=list)
     conversation_variables: list[dict[str, Any]] = field(default_factory=list)
+    fallback_to_published_on_failure: bool = False
+    published_validation_user: str = "ocde-validator"
 
     @classmethod
     def from_mapping(cls, payload: dict[str, Any]) -> WorkflowSpec:
@@ -52,6 +54,8 @@ class WorkflowSpec:
         marked_name = payload.get("marked_name", "v1")
         marked_comment = payload.get("marked_comment", "created by ocde workflow spec service")
         publish = payload.get("publish", False)
+        fallback_to_published_on_failure = payload.get("fallback_to_published_on_failure", False)
+        published_validation_user = payload.get("published_validation_user", "ocde-validator")
 
         if not isinstance(description, str):
             raise ValueError("spec.description must be a string.")
@@ -61,6 +65,10 @@ class WorkflowSpec:
             raise ValueError("spec.marked_comment must be a string.")
         if not isinstance(publish, bool):
             raise ValueError("spec.publish must be a boolean.")
+        if not isinstance(fallback_to_published_on_failure, bool):
+            raise ValueError("spec.fallback_to_published_on_failure must be a boolean.")
+        if not isinstance(published_validation_user, str):
+            raise ValueError("spec.published_validation_user must be a string.")
 
         return cls(
             app_name=app_name.strip(),
@@ -74,6 +82,8 @@ class WorkflowSpec:
             marked_comment=marked_comment,
             environment_variables=environment_variables,
             conversation_variables=conversation_variables,
+            fallback_to_published_on_failure=fallback_to_published_on_failure,
+            published_validation_user=published_validation_user.strip() or "ocde-validator",
         )
 
 
@@ -85,6 +95,7 @@ class WorkflowSpecResult:
     draft_hash: str
     workflow_run_id: str | None = None
     task_id: str | None = None
+    run_source: str | None = None
     run_status: str | None = None
     run_outputs: dict[str, Any] = field(default_factory=dict)
     run_error: str | None = None

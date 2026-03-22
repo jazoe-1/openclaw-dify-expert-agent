@@ -34,6 +34,7 @@ class Settings(BaseSettings):
     openclaw_start_timeout_seconds: int = 45
 
     dify_base_url: str = "http://127.0.0.1"
+    dify_workflow_service_api_base_url: str | None = None
     dify_email: str | None = None
     dify_password: SecretStr | None = None
     dify_console_token: SecretStr | None = None
@@ -67,7 +68,7 @@ class Settings(BaseSettings):
         normalized = str(value).strip()
         return normalized or None
 
-    @field_validator("dify_extra_workflow_block_types", mode="before")
+    @field_validator("dify_workflow_service_api_base_url", "dify_extra_workflow_block_types", mode="before")
     @classmethod
     def _normalize_optional_string(cls, value: Any) -> Any:
         if value in (None, ""):
@@ -122,3 +123,7 @@ class Settings(BaseSettings):
             for item in self.dify_extra_workflow_block_types.split(",")
             if item.strip()
         ]
+
+    @property
+    def workflow_service_api_base_url(self) -> str:
+        return (self.dify_workflow_service_api_base_url or self.dify_base_url).rstrip("/")

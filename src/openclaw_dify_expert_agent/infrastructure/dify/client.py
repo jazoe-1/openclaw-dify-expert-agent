@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import json
+import mimetypes
+from pathlib import Path
 from urllib.parse import quote
 from typing import Any
 
@@ -332,6 +334,427 @@ class DifyClient:
         ]
         return probe, sorted(candidates, key=score)
 
+    def list_tools(self, kind: str) -> tuple[ProbeResult, list[dict[str, Any]]]:
+        endpoint_map = {
+            "builtin": "/console/api/workspaces/current/tools/builtin",
+            "api": "/console/api/workspaces/current/tools/api",
+            "workflow": "/console/api/workspaces/current/tools/workflow",
+            "mcp": "/console/api/workspaces/current/tools/mcp",
+        }
+        endpoint = endpoint_map.get(kind)
+        if endpoint is None:
+            return (
+                ProbeResult(
+                    name="dify.tools",
+                    status=ProbeStatus.ERROR,
+                    detail=f"Unsupported tool kind: {kind}",
+                ),
+                [],
+            )
+
+        try:
+            response = self._client.get(endpoint, headers=self._token_headers())
+        except Exception as exc:
+            return (
+                ProbeResult(
+                    name="dify.tools",
+                    status=ProbeStatus.ERROR,
+                    detail=f"Tool list fetch failed for {kind}: {exc}",
+                    metadata={"kind": kind},
+                ),
+                [],
+            )
+
+        if response.status_code >= 400:
+            return (
+                ProbeResult(
+                    name="dify.tools",
+                    status=ProbeStatus.ERROR,
+                    detail=f"Tool list fetch failed for {kind} with {response.status_code}: {response.text[:300]}",
+                    metadata={"kind": kind},
+                ),
+                [],
+            )
+
+        items = self._extract_list_payload(self._safe_payload(response))
+        return (
+            ProbeResult(
+                name="dify.tools",
+                status=ProbeStatus.OK,
+                detail=f"Fetched {kind} tools.",
+                metadata={"kind": kind, "count": len(items)},
+            ),
+            items,
+        )
+
+    def list_datasource_plugins(self) -> tuple[ProbeResult, list[dict[str, Any]]]:
+        endpoint = "/console/api/rag/pipelines/datasource-plugins"
+        try:
+            response = self._client.get(endpoint, headers=self._token_headers())
+        except Exception as exc:
+            return (
+                ProbeResult(
+                    name="dify.datasource_plugins",
+                    status=ProbeStatus.ERROR,
+                    detail=f"Datasource plugin fetch failed: {exc}",
+                ),
+                [],
+            )
+
+        if response.status_code >= 400:
+            return (
+                ProbeResult(
+                    name="dify.datasource_plugins",
+                    status=ProbeStatus.ERROR,
+                    detail=f"Datasource plugin fetch failed with {response.status_code}: {response.text[:300]}",
+                ),
+                [],
+            )
+
+        items = self._extract_list_payload(self._safe_payload(response))
+        return (
+            ProbeResult(
+                name="dify.datasource_plugins",
+                status=ProbeStatus.OK,
+                detail="Fetched datasource plugins.",
+                metadata={"count": len(items)},
+            ),
+            items,
+        )
+
+    def upload_dataset_file(self, file_path: Path) -> tuple[ProbeResult, dict[str, Any] | None]:
+        mime_type = mimetypes.guess_type(file_path.name)[0] or "text/plain"
+        try:
+            with file_path.open("rb") as handle:
+                response = self._client.post(
+                    "/console/api/files/upload",
+                    headers=self._token_headers(),
+                    data={"source": "datasets"},
+                    files={"file": (file_path.name, handle, mime_type)},
+                )
+        except Exception as exc:
+            return (
+                ProbeResult(
+                    name="dify.upload_dataset_file",
+                    status=ProbeStatus.ERROR,
+                    detail=f"Dataset file upload failed: {exc}",
+                ),
+                None,
+            )
+
+        if response.status_code >= 400:
+            return (
+                ProbeResult(
+                    name="dify.upload_dataset_file",
+                    status=ProbeStatus.ERROR,
+                    detail=f"Dataset file upload failed with {response.status_code}: {response.text[:300]}",
+                ),
+                None,
+            )
+
+        data = self._safe_json(response)
+        return (
+            ProbeResult(
+                name="dify.upload_dataset_file",
+                status=ProbeStatus.OK,
+                detail=f"Uploaded dataset file {file_path.name}",
+                metadata={"file_name": file_path.name},
+            ),
+            data,
+        )
+
+    def initialize_dataset_from_upload(
+        self,
+        *,
+        upload_file_id: str,
+        indexing_technique: str,
+        process_rule: dict[str, Any],
+        retrieval_model: dict[str, Any],
+        doc_form: str = "text_model",
+        doc_language: str = "English",
+        embedding_model: str | None = None,
+        embedding_model_provider: str | None = None,
+    ) -> tuple[ProbeResult, dict[str, Any] | None]:
+        payload: dict[str, Any] = {
+            "indexing_technique": indexing_technique,
+            "process_rule": process_rule,
+            "doc_form": doc_form,
+            "doc_language": doc_language,
+            "retrieval_model": retrieval_model,
+            "data_source": {
+                "type": "upload_file",
+                "info_list": {
+                    "data_source_type": "upload_file",
+                    "file_info_list": {
+                        "file_ids": [upload_file_id],
+                    },
+                },
+            },
+        }
+        if embedding_model:
+            payload["embedding_model"] = embedding_model
+        if embedding_model_provider:
+            payload["embedding_model_provider"] = embedding_model_provider
+
+        try:
+            response = self._client.post(
+                "/console/api/datasets/init",
+                headers={**self._token_headers(), "Content-Type": "application/json"},
+                json=payload,
+            )
+        except Exception as exc:
+            return (
+                ProbeResult(
+                    name="dify.init_dataset",
+                    status=ProbeStatus.ERROR,
+                    detail=f"Dataset initialization failed: {exc}",
+                ),
+                None,
+            )
+
+        if response.status_code >= 400:
+            return (
+                ProbeResult(
+                    name="dify.init_dataset",
+                    status=ProbeStatus.ERROR,
+                    detail=f"Dataset initialization failed with {response.status_code}: {response.text[:300]}",
+                ),
+                None,
+            )
+
+        data = self._safe_json(response)
+        return (
+            ProbeResult(
+                name="dify.init_dataset",
+                status=ProbeStatus.OK,
+                detail="Initialized dataset from uploaded file.",
+                metadata={"upload_file_id": upload_file_id},
+            ),
+            data,
+        )
+
+    def get_document_indexing_status(
+        self,
+        *,
+        dataset_id: str,
+        document_id: str,
+    ) -> tuple[ProbeResult, dict[str, Any] | None]:
+        endpoint = f"/console/api/datasets/{dataset_id}/documents/{document_id}/indexing-status"
+        try:
+            response = self._client.get(endpoint, headers=self._token_headers())
+        except Exception as exc:
+            return (
+                ProbeResult(
+                    name="dify.document_indexing_status",
+                    status=ProbeStatus.ERROR,
+                    detail=f"Document indexing status fetch failed: {exc}",
+                ),
+                None,
+            )
+
+        if response.status_code >= 400:
+            return (
+                ProbeResult(
+                    name="dify.document_indexing_status",
+                    status=ProbeStatus.ERROR,
+                    detail=f"Document indexing status fetch failed with {response.status_code}: {response.text[:300]}",
+                ),
+                None,
+            )
+
+        data = self._safe_json(response)
+        return (
+            ProbeResult(
+                name="dify.document_indexing_status",
+                status=ProbeStatus.OK,
+                detail=f"Fetched indexing status for document {document_id}",
+                metadata={"dataset_id": dataset_id, "document_id": document_id},
+            ),
+            data,
+        )
+
+    def hit_test_dataset(
+        self,
+        *,
+        dataset_id: str,
+        query: str,
+        retrieval_model: dict[str, Any],
+    ) -> tuple[ProbeResult, dict[str, Any] | None]:
+        endpoint = f"/console/api/datasets/{dataset_id}/hit-testing"
+        try:
+            response = self._client.post(
+                endpoint,
+                headers={**self._token_headers(), "Content-Type": "application/json"},
+                json={"query": query, "retrieval_model": retrieval_model},
+            )
+        except Exception as exc:
+            return (
+                ProbeResult(
+                    name="dify.dataset_hit_testing",
+                    status=ProbeStatus.ERROR,
+                    detail=f"Dataset hit testing failed: {exc}",
+                ),
+                None,
+            )
+
+        if response.status_code >= 400:
+            return (
+                ProbeResult(
+                    name="dify.dataset_hit_testing",
+                    status=ProbeStatus.ERROR,
+                    detail=f"Dataset hit testing failed with {response.status_code}: {response.text[:300]}",
+                ),
+                None,
+            )
+
+        data = self._safe_json(response)
+        return (
+            ProbeResult(
+                name="dify.dataset_hit_testing",
+                status=ProbeStatus.OK,
+                detail=f"Hit testing completed for dataset {dataset_id}",
+                metadata={"dataset_id": dataset_id},
+            ),
+            data,
+        )
+
+    def set_dataset_api_status(self, dataset_id: str, *, enabled: bool) -> ProbeResult:
+        status = "enable" if enabled else "disable"
+        try:
+            response = self._client.post(
+                f"/console/api/datasets/{dataset_id}/api-keys/{status}",
+                headers=self._token_headers(),
+            )
+        except Exception as exc:
+            return ProbeResult(
+                name="dify.set_dataset_api_status",
+                status=ProbeStatus.ERROR,
+                detail=f"Dataset API status update failed: {exc}",
+                metadata={"dataset_id": dataset_id, "enabled": enabled},
+            )
+
+        if response.status_code >= 400:
+            return ProbeResult(
+                name="dify.set_dataset_api_status",
+                status=ProbeStatus.ERROR,
+                detail=f"Dataset API status update failed with {response.status_code}: {response.text[:300]}",
+                metadata={"dataset_id": dataset_id, "enabled": enabled},
+            )
+
+        return ProbeResult(
+            name="dify.set_dataset_api_status",
+            status=ProbeStatus.OK,
+            detail=f"Dataset API {'enabled' if enabled else 'disabled'} for {dataset_id}",
+            metadata={"dataset_id": dataset_id, "enabled": enabled},
+        )
+
+    def list_dataset_api_keys(self) -> tuple[ProbeResult, list[dict[str, Any]]]:
+        try:
+            response = self._client.get(
+                "/console/api/datasets/api-keys",
+                headers=self._token_headers(),
+            )
+        except Exception as exc:
+            return (
+                ProbeResult(
+                    name="dify.list_dataset_api_keys",
+                    status=ProbeStatus.ERROR,
+                    detail=f"Dataset API key list failed: {exc}",
+                ),
+                [],
+            )
+
+        if response.status_code >= 400:
+            return (
+                ProbeResult(
+                    name="dify.list_dataset_api_keys",
+                    status=ProbeStatus.ERROR,
+                    detail=f"Dataset API key list failed with {response.status_code}: {response.text[:300]}",
+                ),
+                [],
+            )
+
+        items = self._extract_list_payload(self._safe_payload(response))
+        return (
+            ProbeResult(
+                name="dify.list_dataset_api_keys",
+                status=ProbeStatus.OK,
+                detail="Fetched dataset API keys.",
+                metadata={"count": len(items)},
+            ),
+            items,
+        )
+
+    def create_dataset_api_key(self) -> tuple[ProbeResult, dict[str, Any] | None]:
+        try:
+            response = self._client.post(
+                "/console/api/datasets/api-keys",
+                headers=self._token_headers(),
+            )
+        except Exception as exc:
+            return (
+                ProbeResult(
+                    name="dify.create_dataset_api_key",
+                    status=ProbeStatus.ERROR,
+                    detail=f"Dataset API key creation failed: {exc}",
+                ),
+                None,
+            )
+
+        if response.status_code >= 400:
+            return (
+                ProbeResult(
+                    name="dify.create_dataset_api_key",
+                    status=ProbeStatus.ERROR,
+                    detail=f"Dataset API key creation failed with {response.status_code}: {response.text[:300]}",
+                ),
+                None,
+            )
+
+        data = self._safe_json(response)
+        return (
+            ProbeResult(
+                name="dify.create_dataset_api_key",
+                status=ProbeStatus.OK,
+                detail="Created dataset API key.",
+                metadata={"api_key_id": data.get("id")},
+            ),
+            data,
+        )
+
+    def ensure_dataset_api_key(self) -> tuple[ProbeResult, dict[str, Any] | None]:
+        list_probe, items = self.list_dataset_api_keys()
+        if list_probe.status != ProbeStatus.ERROR:
+            for item in items:
+                token = item.get("token")
+                if isinstance(token, str) and token.strip() and "*" not in token:
+                    return (
+                        ProbeResult(
+                            name="dify.ensure_dataset_api_key",
+                            status=ProbeStatus.OK,
+                            detail="Reusing existing dataset API key.",
+                            metadata={"api_key_id": item.get("id")},
+                        ),
+                        item,
+                    )
+
+        create_probe, payload = self.create_dataset_api_key()
+        if create_probe.status == ProbeStatus.ERROR or payload is None:
+            return create_probe, None
+
+        return (
+            ProbeResult(
+                name="dify.ensure_dataset_api_key",
+                status=ProbeStatus.OK,
+                detail="Created dataset API key for workflow use.",
+                metadata={"api_key_id": payload.get("id")},
+            ),
+            payload,
+        )
+
+    def service_api_base_url(self) -> str:
+        return f"{self._settings.workflow_service_api_base_url}/v1"
+
     def create_app(self, *, name: str, mode: str, description: str = "") -> tuple[ProbeResult, dict[str, Any] | None]:
         try:
             response = self._client.post(
@@ -367,6 +790,69 @@ class DifyClient:
                 detail=f"Created Dify app {data.get('id')}",
             ),
             data,
+        )
+
+    def create_app_api_key(self, app_id: str) -> tuple[ProbeResult, dict[str, Any] | None]:
+        try:
+            response = self._client.post(
+                f"/console/api/apps/{app_id}/api-keys",
+                headers=self._token_headers(),
+            )
+        except Exception as exc:
+            return (
+                ProbeResult(
+                    name="dify.create_app_api_key",
+                    status=ProbeStatus.ERROR,
+                    detail=f"App API key creation failed: {exc}",
+                ),
+                None,
+            )
+
+        if response.status_code >= 400:
+            return (
+                ProbeResult(
+                    name="dify.create_app_api_key",
+                    status=ProbeStatus.ERROR,
+                    detail=f"App API key creation failed with {response.status_code}: {response.text[:300]}",
+                ),
+                None,
+            )
+
+        data = self._safe_json(response)
+        return (
+            ProbeResult(
+                name="dify.create_app_api_key",
+                status=ProbeStatus.OK,
+                detail=f"Created app API key for app {app_id}",
+                metadata={"api_key_id": data.get("id")},
+            ),
+            data,
+        )
+
+    def delete_app_api_key(self, app_id: str, api_key_id: str) -> ProbeResult:
+        try:
+            response = self._client.delete(
+                f"/console/api/apps/{app_id}/api-keys/{api_key_id}",
+                headers=self._token_headers(),
+            )
+        except Exception as exc:
+            return ProbeResult(
+                name="dify.delete_app_api_key",
+                status=ProbeStatus.ERROR,
+                detail=f"App API key deletion failed: {exc}",
+            )
+
+        if response.status_code >= 400:
+            return ProbeResult(
+                name="dify.delete_app_api_key",
+                status=ProbeStatus.WARN,
+                detail=f"App API key deletion returned {response.status_code}: {response.text[:300]}",
+            )
+
+        return ProbeResult(
+            name="dify.delete_app_api_key",
+            status=ProbeStatus.OK,
+            detail=f"Deleted app API key {api_key_id}",
         )
 
     def get_draft_workflow(self, app_id: str) -> tuple[ProbeResult, dict[str, Any] | None]:
@@ -669,6 +1155,64 @@ class DifyClient:
             data,
         )
 
+    def run_published_workflow(
+        self,
+        *,
+        app_token: str,
+        inputs: dict[str, Any],
+        user: str,
+        files: list[dict[str, Any]] | None = None,
+    ) -> tuple[ProbeResult, dict[str, Any] | None]:
+        try:
+            response = self._client.post(
+                "/v1/workflows/run",
+                headers={"Authorization": f"Bearer {app_token}"},
+                json={
+                    "inputs": inputs,
+                    "files": files or [],
+                    "response_mode": "blocking",
+                    "user": user,
+                },
+            )
+        except Exception as exc:
+            return (
+                ProbeResult(
+                    name="dify.run_published_workflow",
+                    status=ProbeStatus.ERROR,
+                    detail=f"Published workflow run failed: {exc}",
+                ),
+                None,
+            )
+
+        if response.status_code >= 400:
+            return (
+                ProbeResult(
+                    name="dify.run_published_workflow",
+                    status=ProbeStatus.ERROR,
+                    detail=f"Published workflow run failed with {response.status_code}: {response.text[:300]}",
+                ),
+                None,
+            )
+
+        data = self._safe_json(response)
+        run_data = data.get("data") if isinstance(data.get("data"), dict) else {}
+        status = run_data.get("status") if isinstance(run_data, dict) else None
+        if not isinstance(status, str) or not status.strip():
+            status = "unknown"
+
+        return (
+            ProbeResult(
+                name="dify.run_published_workflow",
+                status=ProbeStatus.OK if status == "succeeded" else ProbeStatus.WARN,
+                detail=f"Published workflow run finished with status {status}",
+                metadata={
+                    "workflow_run_id": data.get("workflow_run_id"),
+                    "task_id": data.get("task_id"),
+                },
+            ),
+            data,
+        )
+
     def _probe_profile_with_token(self) -> ProbeResult:
         try:
             response = self._client.get(
@@ -702,6 +1246,25 @@ class DifyClient:
         except Exception:
             return {}
         return data if isinstance(data, dict) else {}
+
+    @staticmethod
+    def _safe_payload(response: httpx.Response) -> Any:
+        try:
+            return response.json()
+        except Exception:
+            return {}
+
+    @staticmethod
+    def _extract_list_payload(payload: Any) -> list[dict[str, Any]]:
+        if isinstance(payload, list):
+            return [item for item in payload if isinstance(item, dict)]
+
+        if isinstance(payload, dict):
+            data = payload.get("data")
+            if isinstance(data, list):
+                return [item for item in data if isinstance(item, dict)]
+
+        return []
 
     @staticmethod
     def _nested_lookup(data: dict[str, Any], *keys: str) -> Any:

@@ -49,6 +49,7 @@ environment variables first and then auto-discovers a reasonable OpenClaw layout
   - CLI mode via `OPENCLAW_CLI_COMMAND` or `openclaw` on `PATH`
 - Dify target resolution:
   - `DIFY_BASE_URL`
+  - Optional `DIFY_WORKFLOW_SERVICE_API_BASE_URL` when workflow HTTP nodes must reach Dify through a different host name from inside Docker, for example `http://host.docker.internal`
   - `DIFY_CONSOLE_TOKEN` or `DIFY_EMAIL` + `DIFY_PASSWORD`
   - Optional workflow block catalog extension via `DIFY_WORKFLOW_BLOCK_CATALOG_PATH` or `DIFY_EXTRA_WORKFLOW_BLOCK_TYPES`
 
@@ -58,7 +59,51 @@ environment variables first and then auto-discovers a reasonable OpenClaw layout
 .venv\Scripts\ocde health --json
 .venv\Scripts\ocde start-openclaw-gateway
 .venv\Scripts\ocde build-minimal-workflow --name "Hello Workflow" --query "Say hello in one sentence." --publish --json
+.venv\Scripts\ocde inspect-workspace-resources --json
+.venv\Scripts\ocde build-http-service-workflow --name "HTTP Service Validation" --service-url-template "https://postman-echo.com/get?query={{#start.query#}}" --query ping --json
+.venv\Scripts\ocde build-tool-workflow --name "Builtin Time Validation" --query unused --provider-id time --provider-type builtin --provider-name time --tool-name current_time --tool-label "Current Time" --tool-parameters-file .\examples\tools\time-current-time.json --json
 ```
+
+## Workspace resource discovery
+
+Use a real Dify workspace to inspect what can actually be reused while building workflows:
+
+```powershell
+.venv\Scripts\ocde inspect-workspace-resources --json
+```
+
+This command inventories:
+
+- Builtin tools
+- API tools
+- Workflow tools
+- MCP tools
+- Datasource plugins
+- Datasets
+
+If the current Dify workspace does not contain third-party or custom tools yet, discovery still works and returns zero counts for those tool kinds.
+
+## Knowledge-base validation
+
+There are two knowledge workflow modes:
+
+- `native`
+  Uses Dify's native `knowledge-retrieval` node.
+- `api-retrieval`
+  Uses Dify workflow nodes to call `POST /v1/datasets/{dataset_id}/retrieve` through an HTTP request node and then answer with an LLM node.
+
+Example:
+
+```powershell
+$env:DIFY_WORKFLOW_SERVICE_API_BASE_URL="http://host.docker.internal"
+.venv\Scripts\ocde validate-sample-knowledge-base --sample-path .\examples\knowledge\ocde-sample.txt --app-name "Knowledge API Validation Workflow" --query "What is the project codename?" --workflow-mode api-retrieval --publish-workflow --json
+```
+
+The separate `DIFY_WORKFLOW_SERVICE_API_BASE_URL` is important when Dify is deployed in Docker and workflow HTTP nodes cannot reliably call the same hostname used by the desktop-side console client.
+
+## Known Dify limitation
+
+On the current local Dify deployment validated on March 22, 2026, the native workflow `knowledge-retrieval` node fails at runtime with `created_by=''` in `dataset_queries`. The project keeps the native path for compatibility, but also ships the `api-retrieval` fallback workflow mode so knowledge validation can still be executed end to end against the real Dify deployment.
 
 ## Node discovery
 
@@ -92,7 +137,8 @@ When moving to another machine or another Dify instance:
 1. Clone the project and create a fresh virtual environment.
 2. Install dependencies with `pip install -e .[dev]`.
 3. Set the new machine's OpenClaw and Dify environment variables.
-4. Run `ocde install-skill` again on that machine so the installed skill wrapper rewrites its local runtime manifest.
-5. Run `ocde health --json` and a real workflow build before relying on the deployment.
+4. If Dify runs in Docker and workflow HTTP nodes need a different reachable hostname, set `DIFY_WORKFLOW_SERVICE_API_BASE_URL`.
+5. Run `ocde install-skill` again on that machine so the installed skill wrapper rewrites its local runtime manifest.
+6. Run `ocde health --json` and a real workflow build before relying on the deployment.
 
 See [docs/MIGRATION.md](./docs/MIGRATION.md) for the full deployment matrix.

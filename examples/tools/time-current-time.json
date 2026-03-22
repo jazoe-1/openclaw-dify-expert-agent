@@ -1,0 +1,10 @@
+{
+  "format": {
+    "type": "constant",
+    "value": "%Y-%m-%d %H:%M:%S"
+  },
+  "timezone": {
+    "type": "constant",
+    "value": "Asia/Shanghai"
+  }
+}

@@ -22,10 +22,13 @@ class WorkflowSpecService:
         if create_probe.status == ProbeStatus.ERROR or app is None:
             raise RuntimeError(create_probe.detail)
 
-        draft_hash = self._load_current_draft_hash(app["id"])
+        app_id = str(app["id"])
+        app_name = str(app["name"])
+        mode = str(app["mode"])
+        draft_hash = self._load_current_draft_hash(app_id)
 
         sync_probe, sync_data = self._dify.sync_draft_workflow(
-            app_id=app["id"],
+            app_id=app_id,
             graph=spec.graph,
             features=spec.features,
             environment_variables=spec.environment_variables,
@@ -33,9 +36,9 @@ class WorkflowSpecService:
             draft_hash=draft_hash,
         )
         if sync_probe.status == ProbeStatus.ERROR and self._is_draft_sync_conflict(sync_probe.detail):
-            draft_hash = self._load_current_draft_hash(app["id"]) or draft_hash
+            draft_hash = self._load_current_draft_hash(app_id) or draft_hash
             sync_probe, sync_data = self._dify.sync_draft_workflow(
-                app_id=app["id"],
+                app_id=app_id,
                 graph=spec.graph,
                 features=spec.features,
                 environment_variables=spec.environment_variables,
@@ -45,41 +48,50 @@ class WorkflowSpecService:
 
         if sync_probe.status == ProbeStatus.ERROR or sync_data is None:
             return WorkflowSpecResult(
-                app_id=app["id"],
-                app_name=app["name"],
-                mode=app["mode"],
+                app_id=app_id,
+                app_name=app_name,
+                mode=mode,
                 draft_hash="",
                 run_status="failed",
                 run_error=sync_probe.detail,
             )
 
         draft_hash = self._extract_draft_hash(sync_data) or draft_hash or ""
-        run_probe, events = self._dify.run_draft_workflow(
-            app_id=app["id"],
-            inputs={"query": spec.validation_query},
-        )
-
-        final_event = next(
-            (item for item in reversed(events) if item.get("event") == "workflow_finished"),
-            {},
-        )
-        final_data = final_event.get("data") or {}
-
-        result = WorkflowSpecResult(
-            app_id=app["id"],
-            app_name=app["name"],
-            mode=app["mode"],
+        result = self._run_draft_validation(
+            app_id=app_id,
+            app_name=app_name,
+            mode=mode,
             draft_hash=draft_hash,
-            workflow_run_id=final_event.get("workflow_run_id"),
-            task_id=final_event.get("task_id"),
-            run_status=final_data.get("status") or ("failed" if run_probe.status == ProbeStatus.ERROR else None),
-            run_outputs=final_data.get("outputs") or {},
-            run_error=final_data.get("error") or (None if run_probe.status != ProbeStatus.ERROR else run_probe.detail),
+            validation_query=spec.validation_query,
         )
 
-        if result.run_status == "succeeded" and spec.publish:
+        if result.run_status != "succeeded" and spec.fallback_to_published_on_failure:
+            published_result = self._run_published_validation(
+                app_id=app_id,
+                app_name=app_name,
+                mode=mode,
+                draft_hash=draft_hash,
+                validation_query=spec.validation_query,
+                marked_name=spec.marked_name,
+                marked_comment=spec.marked_comment,
+                validation_user=spec.published_validation_user,
+            )
+            if published_result.run_status == "succeeded":
+                result = published_result
+            else:
+                result.published = published_result.published
+                result.published_at = published_result.published_at
+                result.run_source = published_result.run_source or result.run_source
+                result.workflow_run_id = published_result.workflow_run_id or result.workflow_run_id
+                result.task_id = published_result.task_id or result.task_id
+                result.run_error = self._combine_validation_errors(
+                    draft_error=result.run_error,
+                    published_error=published_result.run_error,
+                )
+
+        if result.run_status == "succeeded" and spec.publish and not result.published:
             publish_probe, publish_data = self._dify.publish_workflow(
-                app_id=app["id"],
+                app_id=app_id,
                 marked_name=spec.marked_name,
                 marked_comment=spec.marked_comment,
             )
@@ -89,6 +101,147 @@ class WorkflowSpecService:
             result.published_at = (publish_data or {}).get("created_at")
 
         return result
+
+    def _run_draft_validation(
+        self,
+        *,
+        app_id: str,
+        app_name: str,
+        mode: str,
+        draft_hash: str,
+        validation_query: str,
+    ) -> WorkflowSpecResult:
+        run_probe, events = self._dify.run_draft_workflow(
+            app_id=app_id,
+            inputs={"query": validation_query},
+        )
+
+        final_event = next(
+            (item for item in reversed(events) if item.get("event") == "workflow_finished"),
+            {},
+        )
+        final_data = final_event.get("data") or {}
+
+        return WorkflowSpecResult(
+            app_id=app_id,
+            app_name=app_name,
+            mode=mode,
+            draft_hash=draft_hash,
+            workflow_run_id=final_event.get("workflow_run_id"),
+            task_id=final_event.get("task_id"),
+            run_source="draft",
+            run_status=final_data.get("status") or ("failed" if run_probe.status == ProbeStatus.ERROR else None),
+            run_outputs=final_data.get("outputs") or {},
+            run_error=final_data.get("error") or (None if run_probe.status != ProbeStatus.ERROR else run_probe.detail),
+        )
+
+    def _run_published_validation(
+        self,
+        *,
+        app_id: str,
+        app_name: str,
+        mode: str,
+        draft_hash: str,
+        validation_query: str,
+        marked_name: str,
+        marked_comment: str,
+        validation_user: str,
+    ) -> WorkflowSpecResult:
+        publish_probe, publish_data = self._dify.publish_workflow(
+            app_id=app_id,
+            marked_name=marked_name,
+            marked_comment=marked_comment,
+        )
+        if publish_probe.status == ProbeStatus.ERROR:
+            return WorkflowSpecResult(
+                app_id=app_id,
+                app_name=app_name,
+                mode=mode,
+                draft_hash=draft_hash,
+                run_source="published",
+                run_status="failed",
+                run_error=publish_probe.detail,
+            )
+
+        published_at = (publish_data or {}).get("created_at")
+        api_key_probe, api_key = self._dify.create_app_api_key(app_id)
+        if api_key_probe.status == ProbeStatus.ERROR or api_key is None:
+            return WorkflowSpecResult(
+                app_id=app_id,
+                app_name=app_name,
+                mode=mode,
+                draft_hash=draft_hash,
+                run_source="published",
+                run_status="failed",
+                run_error=api_key_probe.detail,
+                published=True,
+                published_at=published_at,
+            )
+
+        api_key_id = api_key.get("id")
+        app_token = api_key.get("token")
+        if not isinstance(api_key_id, str) or not api_key_id.strip():
+            return WorkflowSpecResult(
+                app_id=app_id,
+                app_name=app_name,
+                mode=mode,
+                draft_hash=draft_hash,
+                run_source="published",
+                run_status="failed",
+                run_error="App API key response did not include an id.",
+                published=True,
+                published_at=published_at,
+            )
+        if not isinstance(app_token, str) or not app_token.strip():
+            self._dify.delete_app_api_key(app_id, api_key_id)
+            return WorkflowSpecResult(
+                app_id=app_id,
+                app_name=app_name,
+                mode=mode,
+                draft_hash=draft_hash,
+                run_source="published",
+                run_status="failed",
+                run_error="App API key response did not include a token.",
+                published=True,
+                published_at=published_at,
+            )
+
+        try:
+            run_probe, payload = self._dify.run_published_workflow(
+                app_token=app_token,
+                inputs={"query": validation_query},
+                user=validation_user,
+            )
+        finally:
+            self._dify.delete_app_api_key(app_id, api_key_id)
+
+        raw_payload = payload or {}
+        data = raw_payload.get("data") if isinstance(raw_payload.get("data"), dict) else {}
+        return WorkflowSpecResult(
+            app_id=app_id,
+            app_name=app_name,
+            mode=mode,
+            draft_hash=draft_hash,
+            workflow_run_id=raw_payload.get("workflow_run_id"),
+            task_id=raw_payload.get("task_id"),
+            run_source="published",
+            run_status=data.get("status") or ("failed" if run_probe.status == ProbeStatus.ERROR else None),
+            run_outputs=data.get("outputs") or {},
+            run_error=data.get("error") or (None if run_probe.status != ProbeStatus.ERROR else run_probe.detail),
+            published=True,
+            published_at=published_at,
+        )
+
+    @staticmethod
+    def _combine_validation_errors(*, draft_error: str | None, published_error: str | None) -> str | None:
+        details = []
+        if draft_error:
+            details.append(f"draft validation failed: {draft_error}")
+        if published_error:
+            details.append(f"published validation failed: {published_error}")
+        if not details:
+            return None
+        return " | ".join(details)
 
     def _load_current_draft_hash(self, app_id: str) -> str | None:
         draft_probe, draft_data = self._dify.get_draft_workflow(app_id)

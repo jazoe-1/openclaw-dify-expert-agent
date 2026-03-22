@@ -1,0 +1,5 @@
+OpenClaw Dify Expert Agent sample knowledge base
+
+Project codename: OCDE
+Primary purpose: Turn OpenClaw into a reusable Dify workflow builder.
+Validation phrase: The advanced knowledge test should answer with OCDE when asked for the project codename.

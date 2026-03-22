@@ -70,6 +70,57 @@ class FakeDifyClient:
         )
 
 
+class DraftFailureFallbackClient(FakeDifyClient):
+    def __init__(self) -> None:
+        self.deleted_api_key_id: str | None = None
+
+    def run_draft_workflow(
+        self,
+        *,
+        app_id: str,
+        inputs: dict[str, str],
+        files: list[dict[str, object]] | None = None,
+    ) -> tuple[ProbeResult, list[dict[str, object]]]:
+        return (
+            ProbeResult(name="run", status=ProbeStatus.WARN, detail="draft failed"),
+            [
+                {
+                    "event": "workflow_finished",
+                    "workflow_run_id": "run-draft-1",
+                    "task_id": "task-draft-1",
+                    "data": {"status": "failed", "error": "draft failed"},
+                }
+            ],
+        )
+
+    def create_app_api_key(self, app_id: str) -> tuple[ProbeResult, dict[str, str]]:
+        return (
+            ProbeResult(name="create_api_key", status=ProbeStatus.OK, detail="ok"),
+            {"id": "key-1", "token": "app-token-1"},
+        )
+
+    def delete_app_api_key(self, app_id: str, api_key_id: str) -> ProbeResult:
+        self.deleted_api_key_id = api_key_id
+        return ProbeResult(name="delete_api_key", status=ProbeStatus.OK, detail="ok")
+
+    def run_published_workflow(
+        self,
+        *,
+        app_token: str,
+        inputs: dict[str, object],
+        user: str,
+        files: list[dict[str, object]] | None = None,
+    ) -> tuple[ProbeResult, dict[str, object]]:
+        return (
+            ProbeResult(name="published_run", status=ProbeStatus.OK, detail="ok"),
+            {
+                "task_id": "task-published-1",
+                "workflow_run_id": "run-published-1",
+                "data": {"status": "succeeded", "outputs": {"text": "ok"}},
+            },
+        )
+
+
 def test_workflow_spec_from_mapping_requires_core_fields() -> None:
     spec = WorkflowSpec.from_mapping(
         {
@@ -101,3 +152,25 @@ def test_workflow_spec_service_builds_and_runs() -> None:
     assert result.run_status == "succeeded"
     assert result.published is True
     assert result.draft_hash == "draft-hash-2"
+
+
+def test_workflow_spec_service_can_fallback_to_published_validation() -> None:
+    client = DraftFailureFallbackClient()
+    service = WorkflowSpecService(client)
+    spec = WorkflowSpec.from_mapping(
+        {
+            "app_name": "Spec Workflow",
+            "validation_query": "Say hello.",
+            "graph": {"nodes": [], "edges": [], "viewport": {"x": 0, "y": 0, "zoom": 1}},
+            "features": {"retriever_resource": {"enabled": False}},
+            "fallback_to_published_on_failure": True,
+            "published_validation_user": "ocde-validator",
+        }
+    )
+
+    result = service.build_and_validate(spec)
+
+    assert result.run_status == "succeeded"
+    assert result.run_source == "published"
+    assert result.published is True
+    assert client.deleted_api_key_id == "key-1"
