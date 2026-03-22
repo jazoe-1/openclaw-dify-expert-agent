@@ -1,0 +1,27 @@
+---
+name: dify-workflow-builder
+description: Build, validate, run, publish, and package Dify workflows against a real Dify instance through the OpenClaw Dify Expert Agent. Use when Codex needs to create or modify Dify workflow apps, verify them with real execution, or reuse this capability as an OpenClaw skill instead of hand-authoring DSL.
+---
+
+# Dify Workflow Builder
+
+1. Discover real Dify resources before designing the workflow.
+2. Prefer direct Dify control and validation over raw DSL generation.
+3. Run at least one real verification pass after building.
+4. Persist successful workflows as reusable Dify assets and as reusable OpenClaw skill-backed artifacts.
+
+Bundled helper scripts:
+
+- `scripts/build_minimal_workflow.py` wraps the project CLI and creates a real Dify workflow app.
+- If automatic runtime discovery fails, set one of:
+  - `OCDE_COMMAND` to a runnable helper command such as `ocde`
+  - `OCDE_PROJECT_ROOT` to the project checkout root
+  - `OCDE_PYTHON` to the Python interpreter that can run the helper project
+
+Example:
+
+```powershell
+python .\skills\dify-workflow-builder\scripts\build_minimal_workflow.py --name "OpenClaw Test Workflow" --query "Say hello in one sentence." --publish
+```
+
+Read `references/workflow-acceptance-rules.md` when validating whether a workflow is good enough to keep.

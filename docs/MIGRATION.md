@@ -1,0 +1,49 @@
+# Migration
+
+## Supported layouts
+
+- Source checkout + local virtual environment
+- Source checkout + OpenClaw repo checkout nearby
+- Source checkout + globally installed OpenClaw CLI
+- Any reachable Dify instance with console credentials or a console token
+
+## Configuration order
+
+OpenClaw settings resolve in this order:
+
+1. `OPENCLAW_REPO_PATH`, `OPENCLAW_WORKSPACE_PATH`, `OPENCLAW_CONFIG_PATH`, `OPENCLAW_CLI_COMMAND`
+2. `OPENCLAW_HOME`, `OPENCLAW_STATE_DIR`
+3. Repo-local `.openclaw-state` during development when no standard `~/.openclaw/openclaw.json` exists
+4. Official default layout under `~/.openclaw`
+
+Dify settings resolve in this order:
+
+1. `DIFY_CONSOLE_TOKEN`
+2. `DIFY_EMAIL` + `DIFY_PASSWORD`
+3. `DIFY_BASE_URL`
+
+## Move to another machine
+
+1. Clone the repository to the new machine.
+2. Create a new virtual environment and run `pip install -e .[dev]`.
+3. Set the new OpenClaw and Dify environment variables for that machine.
+4. Run `ocde health --json`.
+5. Run `ocde install-skill`.
+6. Run a real workflow build and validation before handing the skill to users.
+
+## Important note about the installed skill
+
+`ocde install-skill` writes a local install manifest into the OpenClaw workspace skill directory.
+That manifest stores the runtime path for the current machine. After moving the project, rerun
+`ocde install-skill` so the manifest points at the new checkout and interpreter.
+
+## Example commands
+
+```powershell
+python -m venv .venv
+.venv\Scripts\python -m pip install -U pip
+.venv\Scripts\python -m pip install -e .[dev]
+.venv\Scripts\ocde health --json
+.venv\Scripts\ocde install-skill
+.venv\Scripts\ocde build-minimal-workflow --name "Smoke Test" --query "Say hello in one sentence." --json
+```
