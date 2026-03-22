@@ -101,9 +101,36 @@ $env:DIFY_WORKFLOW_SERVICE_API_BASE_URL="http://host.docker.internal"
 
 The separate `DIFY_WORKFLOW_SERVICE_API_BASE_URL` is important when Dify is deployed in Docker and workflow HTTP nodes cannot reliably call the same hostname used by the desktop-side console client.
 
+## Complex workflow validation
+
+The project can also build a more demanding validation workflow that combines:
+
+- Sample knowledge-base upload and retrieval
+- Dify dataset retrieve service API through an HTTP node
+- Builtin tool execution with `time/current_time`
+- External HTTP probing
+- Multi-stage LLM orchestration
+
+Example:
+
+```powershell
+$env:DIFY_WORKFLOW_SERVICE_API_BASE_URL="http://host.docker.internal"
+.venv\Scripts\ocde validate-complex-capability-workflow --sample-path .\examples\knowledge\ocde-sample.txt --app-name "Complex Capability Validation" --query "Use the knowledge base to identify the project codename, include the current Shanghai time, and report whether the HTTP probe echoed both the original request and the rewritten retrieval query." --json
+```
+
+If you need to force a specific model, pass both `--model-provider` and `--model-name`.
+By default, the command selects the first non-multimodal chat model exposed by the current
+Dify workspace so text-only workflow validation does not accidentally land on a vision-heavy
+local model.
+
 ## Known Dify limitation
 
 On the current local Dify deployment validated on March 22, 2026, the native workflow `knowledge-retrieval` node fails at runtime with `created_by=''` in `dataset_queries`. The project keeps the native path for compatibility, but also ships the `api-retrieval` fallback workflow mode so knowledge validation can still be executed end to end against the real Dify deployment.
+
+On the same March 22, 2026 deployment, the complex workflow validation completed successfully
+with the auto-selected local model `langgenius/ollama/ollama::qwen3:8b`. An explicit validation
+attempt with `langgenius/gemini/google::gemini-2.0-flash-lite` failed in that environment because
+the running Dify container did not have outbound network access.
 
 ## Node discovery
 

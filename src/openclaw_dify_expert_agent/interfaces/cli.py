@@ -8,6 +8,9 @@ import yaml
 import typer
 
 from openclaw_dify_expert_agent.application.services.bootstrap import BootstrapService
+from openclaw_dify_expert_agent.application.services.complex_capability_workflow import (
+    ComplexCapabilityWorkflowService,
+)
 from openclaw_dify_expert_agent.application.services.healthcheck import HealthcheckService
 from openclaw_dify_expert_agent.application.services.http_service_workflow import HttpServiceWorkflowService
 from openclaw_dify_expert_agent.application.services.knowledge_validation import KnowledgeValidationService
@@ -70,6 +73,10 @@ def _http_service_workflow(settings: Settings) -> HttpServiceWorkflowService:
 
 def _knowledge_validation(settings: Settings) -> KnowledgeValidationService:
     return KnowledgeValidationService(_dify(settings))
+
+
+def _complex_workflow(settings: Settings) -> ComplexCapabilityWorkflowService:
+    return ComplexCapabilityWorkflowService(_dify(settings))
 
 
 def _tool_workflow(settings: Settings) -> ToolWorkflowService:
@@ -539,6 +546,124 @@ def build_workflow_from_spec(
     if result.run_outputs:
         typer.echo(json.dumps(result.run_outputs, ensure_ascii=False, indent=2))
     raise typer.Exit(code=0 if result.run_status == "succeeded" else 1)
+
+
+@app.command("validate-complex-capability-workflow")
+def validate_complex_capability_workflow(
+    sample_path: Path = typer.Option(
+        ...,
+        help="Path to a sample text file that will be uploaded into a temporary dataset.",
+    ),
+    app_name: str = typer.Option(..., help="Name for the validation workflow app."),
+    query: str = typer.Option(..., help="Validation query for dataset testing and workflow run."),
+    description: str = typer.Option("", help="Description for the Dify app."),
+    publish_workflow: bool = typer.Option(False, help="Publish the validation workflow after it succeeds."),
+    external_service_url: str = typer.Option(
+        "https://postman-echo.com/get",
+        help="External HTTP endpoint used by the probe node.",
+    ),
+    model_provider: str = typer.Option(
+        "",
+        help="Optional model provider override, for example langgenius/gemini/google.",
+    ),
+    model_name: str = typer.Option(
+        "",
+        help="Optional model name override, used together with --model-provider.",
+    ),
+    time_tool_provider_id: str = typer.Option(
+        "time",
+        help="Builtin provider id used to locate the time tool.",
+    ),
+    time_tool_name: str = typer.Option(
+        "current_time",
+        help="Tool name under the selected provider.",
+    ),
+    time_tool_timezone: str = typer.Option(
+        "Asia/Shanghai",
+        help="Timezone passed into the time tool node.",
+    ),
+    time_tool_format: str = typer.Option(
+        "%Y-%m-%d %H:%M:%S",
+        help="strftime format passed into the time tool node.",
+    ),
+    as_json: bool = typer.Option(False, "--json", help="Print JSON instead of text."),
+) -> None:
+    settings = _settings()
+    if bool(model_provider.strip()) != bool(model_name.strip()):
+        raise typer.BadParameter("--model-provider and --model-name must be provided together.")
+    result = _complex_workflow(settings).create_sample_dataset_and_validate(
+        sample_path=sample_path,
+        validation_query=query,
+        app_name=app_name,
+        description=description,
+        publish_workflow=publish_workflow,
+        external_service_url=external_service_url,
+        model_provider=model_provider.strip() or None,
+        model_name=model_name.strip() or None,
+        time_tool_provider_id=time_tool_provider_id,
+        time_tool_name=time_tool_name,
+        time_tool_timezone=time_tool_timezone,
+        time_tool_format=time_tool_format,
+    )
+
+    payload = {
+        "dataset": {
+            "dataset_id": result.dataset.dataset_id,
+            "dataset_name": result.dataset.dataset_name,
+            "document_id": result.dataset.document_id,
+            "document_name": result.dataset.document_name,
+            "indexing_status": result.dataset.indexing_status,
+            "query": result.dataset.query,
+            "retrieval_model": result.dataset.retrieval_model,
+            "hit_testing": result.dataset.hit_testing,
+        },
+        "external_service_url": result.external_service_url,
+        "model_provider": model_provider.strip() or None,
+        "model_name": model_name.strip() or None,
+        "time_tool_provider_id": result.time_tool_provider_id,
+        "time_tool_name": result.time_tool_name,
+        "workflow": {
+            "app_id": result.workflow_result.app_id,
+            "app_name": result.workflow_result.app_name,
+            "mode": result.workflow_result.mode,
+            "draft_hash": result.workflow_result.draft_hash,
+            "workflow_run_id": result.workflow_result.workflow_run_id,
+            "task_id": result.workflow_result.task_id,
+            "run_source": result.workflow_result.run_source,
+            "run_status": result.workflow_result.run_status,
+            "run_outputs": result.workflow_result.run_outputs,
+            "run_error": result.workflow_result.run_error,
+            "published": result.workflow_result.published,
+            "published_at": result.workflow_result.published_at,
+        },
+    }
+
+    success = result.dataset.indexing_status == "completed" and result.workflow_result.run_status == "succeeded"
+
+    if as_json:
+        typer.echo(json.dumps(payload, ensure_ascii=False, indent=2))
+        raise typer.Exit(code=0 if success else 1)
+
+    typer.echo(f"dataset_id={result.dataset.dataset_id}")
+    typer.echo(f"dataset_name={result.dataset.dataset_name}")
+    typer.echo(f"document_id={result.dataset.document_id}")
+    typer.echo(f"document_name={result.dataset.document_name}")
+    typer.echo(f"indexing_status={result.dataset.indexing_status}")
+    typer.echo(f"query={result.dataset.query}")
+    typer.echo(f"external_service_url={result.external_service_url}")
+    if model_provider.strip() and model_name.strip():
+        typer.echo(f"model={model_provider.strip()}::{model_name.strip()}")
+    typer.echo(f"time_tool_provider_id={result.time_tool_provider_id}")
+    typer.echo(f"time_tool_name={result.time_tool_name}")
+    typer.echo(json.dumps(result.dataset.hit_testing, ensure_ascii=False, indent=2))
+    typer.echo(f"workflow_app_id={result.workflow_result.app_id}")
+    typer.echo(f"workflow_run_source={result.workflow_result.run_source}")
+    typer.echo(f"workflow_run_status={result.workflow_result.run_status}")
+    if result.workflow_result.run_outputs:
+        typer.echo(json.dumps(result.workflow_result.run_outputs, ensure_ascii=False, indent=2))
+    if result.workflow_result.run_error:
+        typer.echo(f"workflow_run_error={result.workflow_result.run_error}")
+    raise typer.Exit(code=0 if success else 1)
 
 
 @app.command("build-minimal-workflow")

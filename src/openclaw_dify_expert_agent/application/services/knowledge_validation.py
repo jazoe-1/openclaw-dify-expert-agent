@@ -5,7 +5,10 @@ from pathlib import Path
 from typing import Any
 
 from openclaw_dify_expert_agent.application.services.workflow_spec import WorkflowSpecService
-from openclaw_dify_expert_agent.domain.advanced_validation import KnowledgeValidationResult
+from openclaw_dify_expert_agent.domain.advanced_validation import (
+    KnowledgeValidationResult,
+    PreparedSampleDataset,
+)
 from openclaw_dify_expert_agent.domain.models import ProbeStatus
 from openclaw_dify_expert_agent.domain.workflow_spec import WorkflowSpec
 from openclaw_dify_expert_agent.infrastructure.dify.advanced_graphs import (
@@ -33,13 +36,52 @@ class KnowledgeValidationService:
         indexing_timeout_seconds: int = 180,
         poll_interval_seconds: int = 3,
     ) -> KnowledgeValidationResult:
+        prepared = self.prepare_sample_dataset(
+            sample_path=sample_path,
+            validation_query=validation_query,
+            indexing_timeout_seconds=indexing_timeout_seconds,
+            poll_interval_seconds=poll_interval_seconds,
+        )
+
+        model_probe, model = self._dify.select_default_llm_model()
+        if model_probe.status == ProbeStatus.ERROR or model is None:
+            raise RuntimeError(model_probe.detail)
+
+        workflow_result = self._build_workflow_result(
+            app_name=app_name,
+            validation_query=validation_query,
+            dataset_id=prepared.dataset_id,
+            retrieval_model=prepared.retrieval_model,
+            model_provider=str(model["provider"]),
+            model_name=str(model["model"]),
+            description=description,
+            publish_workflow=publish_workflow,
+            workflow_mode=workflow_mode,
+        )
+
+        return KnowledgeValidationResult(
+            dataset_id=prepared.dataset_id,
+            dataset_name=prepared.dataset_name,
+            document_id=prepared.document_id,
+            document_name=prepared.document_name,
+            indexing_status=prepared.indexing_status,
+            query=prepared.query,
+            retrieval_model=prepared.retrieval_model,
+            hit_testing=prepared.hit_testing,
+            workflow_result=workflow_result,
+        )
+
+    def prepare_sample_dataset(
+        self,
+        *,
+        sample_path: Path,
+        validation_query: str,
+        indexing_timeout_seconds: int = 180,
+        poll_interval_seconds: int = 3,
+    ) -> PreparedSampleDataset:
         login_probe = self._dify.login()
         if login_probe.status == ProbeStatus.ERROR:
             raise RuntimeError(login_probe.detail)
-
-        normalized_mode = workflow_mode.strip().lower()
-        if normalized_mode not in {"native", "api-retrieval"}:
-            raise ValueError("workflow_mode must be 'native' or 'api-retrieval'.")
 
         upload_probe, upload_payload = self._dify.upload_dataset_file(sample_path)
         if upload_probe.status == ProbeStatus.ERROR or upload_payload is None:
@@ -111,23 +153,7 @@ class KnowledgeValidationService:
         if hit_probe.status == ProbeStatus.ERROR or hit_payload is None:
             raise RuntimeError(hit_probe.detail)
 
-        model_probe, model = self._dify.select_default_llm_model()
-        if model_probe.status == ProbeStatus.ERROR or model is None:
-            raise RuntimeError(model_probe.detail)
-
-        workflow_result = self._build_workflow_result(
-            app_name=app_name,
-            validation_query=validation_query,
-            dataset_id=dataset_id,
-            retrieval_model=retrieval_model,
-            model_provider=str(model["provider"]),
-            model_name=str(model["model"]),
-            description=description,
-            publish_workflow=publish_workflow,
-            workflow_mode=normalized_mode,
-        )
-
-        return KnowledgeValidationResult(
+        return PreparedSampleDataset(
             dataset_id=dataset_id,
             dataset_name=str(dataset.get("name") or sample_path.stem),
             document_id=document_id,
@@ -136,7 +162,6 @@ class KnowledgeValidationService:
             query=validation_query,
             retrieval_model=retrieval_model,
             hit_testing=hit_payload,
-            workflow_result=workflow_result,
         )
 
     def _build_workflow_result(
@@ -152,11 +177,15 @@ class KnowledgeValidationService:
         publish_workflow: bool,
         workflow_mode: str,
     ):
+        normalized_mode = workflow_mode.strip().lower()
+        if normalized_mode not in {"native", "api-retrieval"}:
+            raise ValueError("workflow_mode must be 'native' or 'api-retrieval'.")
+
         system_prompt = (
             "Answer only from the retrieved context. "
             "If the context is insufficient, say that the knowledge base does not contain the answer."
         )
-        if workflow_mode == "api-retrieval":
+        if normalized_mode == "api-retrieval":
             dataset_key_probe, dataset_key = self._dify.ensure_dataset_api_key()
             if dataset_key_probe.status == ProbeStatus.ERROR or dataset_key is None:
                 raise RuntimeError(dataset_key_probe.detail)

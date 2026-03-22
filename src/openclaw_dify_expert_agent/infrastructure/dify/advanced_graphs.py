@@ -204,6 +204,161 @@ def build_dataset_api_retrieval_workflow_graph(
     }
 
 
+def build_complex_capability_workflow_graph(
+    *,
+    dataset_id: str,
+    dataset_api_key: str,
+    service_api_base_url: str,
+    retrieval_model: dict[str, Any],
+    external_service_url: str,
+    model_provider: str,
+    model_name: str,
+    time_tool_provider_id: str,
+    time_tool_provider_type: str,
+    time_tool_provider_name: str,
+    time_tool_name: str,
+    time_tool_label: str,
+    time_tool_description: str,
+    time_tool_parameters: dict[str, dict[str, Any]],
+) -> dict[str, Any]:
+    dataset_request_body = json.dumps(
+        {
+            "query": "{{#rewrite_query_1.text#}}",
+            "retrieval_model": retrieval_model,
+        },
+        ensure_ascii=False,
+    )
+    dataset_url = f"{service_api_base_url.rstrip('/')}/datasets/{dataset_id}/retrieve"
+
+    return {
+        "nodes": [
+            _start_node(position_x=80, position_y=220),
+            _llm_node(
+                node_id="rewrite_query_1",
+                title="Rewrite Query",
+                description="Rewrite the user question into a compact retrieval query",
+                model_provider=model_provider,
+                model_name=model_name,
+                system_prompt=(
+                    "Rewrite the user request into a short retrieval query. "
+                    "Preserve key nouns, names, and constraints. "
+                    "Return plain text only."
+                ),
+                user_prompt_template="Original user request:\n{{#start.query#}}",
+                position_x=360,
+                position_y=60,
+            ),
+            _http_node(
+                node_id="dataset_http_1",
+                title="Dataset Retrieve API",
+                description="Query Dify dataset retrieve API with the rewritten query",
+                url=dataset_url,
+                method="post",
+                authorization={
+                    "type": "api-key",
+                    "config": {
+                        "type": "bearer",
+                        "api_key": dataset_api_key,
+                        "header": "",
+                    },
+                },
+                body={
+                    "type": "json",
+                    "data": [
+                        {
+                            "key": "",
+                            "type": "text",
+                            "value": dataset_request_body,
+                        }
+                    ],
+                },
+                position_x=700,
+                position_y=40,
+            ),
+            _tool_node(
+                node_id="tool_time_1",
+                provider_id=time_tool_provider_id,
+                provider_type=time_tool_provider_type,
+                provider_name=time_tool_provider_name,
+                tool_name=time_tool_name,
+                tool_label=time_tool_label,
+                tool_description=time_tool_description,
+                tool_parameters=time_tool_parameters,
+                position_x=700,
+                position_y=220,
+            ),
+            _http_node(
+                node_id="http_probe_1",
+                title="External Echo Probe",
+                description="Call an external HTTP service with original and rewritten queries",
+                url=external_service_url,
+                params=(
+                    "original:{{#start.query#}}\n"
+                    "rewritten:{{#rewrite_query_1.text#}}"
+                ),
+                position_x=700,
+                position_y=420,
+            ),
+            _llm_node(
+                node_id="llm_synthesis_1",
+                title="Synthesize Evidence",
+                description="Combine dataset retrieval, time tool, and HTTP probe results",
+                model_provider=model_provider,
+                model_name=model_name,
+                system_prompt=(
+                    "Produce an answer grounded only in the provided artifacts. "
+                    "Use three sections: Answer, Evidence, Runtime Checks. "
+                    "If a source is missing or weak, say so explicitly."
+                ),
+                user_prompt_template=(
+                    "Original request:\n{{#start.query#}}\n\n"
+                    "Rewritten retrieval query:\n{{#rewrite_query_1.text#}}\n\n"
+                    "Dataset retrieve API response:\n{{#dataset_http_1.body#}}\n\n"
+                    "Current time tool output:\n{{#tool_time_1.text#}}\n\n"
+                    "External HTTP probe response:\n{{#http_probe_1.body#}}"
+                ),
+                position_x=1060,
+                position_y=140,
+            ),
+            _llm_node(
+                node_id="llm_review_1",
+                title="Review Answer",
+                description="Tighten the synthesized answer and remove weak claims",
+                model_provider=model_provider,
+                model_name=model_name,
+                system_prompt=(
+                    "Review the draft answer for unsupported claims. "
+                    "Keep it concise, preserve structure, and remove anything not grounded in the artifacts."
+                ),
+                user_prompt_template="Draft answer:\n{{#llm_synthesis_1.text#}}",
+                position_x=1380,
+                position_y=140,
+            ),
+            _end_node(
+                node_id="end_1",
+                title="Final Output",
+                description="Return the reviewed answer",
+                selector=["llm_review_1", "text"],
+                position_x=1700,
+                position_y=140,
+            ),
+        ],
+        "edges": [
+            _edge("start", "rewrite_query_1", "start", "llm"),
+            _edge("rewrite_query_1", "dataset_http_1", "llm", "http-request"),
+            _edge("start", "tool_time_1", "start", "tool"),
+            _edge("rewrite_query_1", "http_probe_1", "llm", "http-request"),
+            _edge("rewrite_query_1", "llm_synthesis_1", "llm", "llm"),
+            _edge("dataset_http_1", "llm_synthesis_1", "http-request", "llm"),
+            _edge("tool_time_1", "llm_synthesis_1", "tool", "llm"),
+            _edge("http_probe_1", "llm_synthesis_1", "http-request", "llm"),
+            _edge("llm_synthesis_1", "llm_review_1", "llm", "llm"),
+            _edge("llm_review_1", "end_1", "llm", "end"),
+        ],
+        "viewport": {"x": 0, "y": 0, "zoom": 0.75},
+    }
+
+
 def _start_node(*, position_x: int, position_y: int) -> dict[str, Any]:
     return {
         "id": "start",
@@ -235,6 +390,8 @@ def _http_node(
     url: str,
     method: str = "get",
     authorization: dict[str, Any] | None = None,
+    headers: str = "",
+    params: str = "",
     body: dict[str, Any] | None = None,
     position_x: int,
     position_y: int,
@@ -249,8 +406,8 @@ def _http_node(
             "method": method,
             "url": url,
             "authorization": authorization or {"type": "no-auth", "config": None},
-            "headers": "",
-            "params": "",
+            "headers": headers,
+            "params": params,
             "body": body or {"type": "none", "data": []},
             "ssl_verify": True,
             "timeout": {

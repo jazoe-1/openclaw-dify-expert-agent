@@ -16,6 +16,18 @@ class WorkspaceResourceCatalog:
 
 
 @dataclass(slots=True)
+class PreparedSampleDataset:
+    dataset_id: str
+    dataset_name: str
+    document_id: str
+    document_name: str
+    indexing_status: str
+    query: str
+    retrieval_model: dict[str, Any] = field(default_factory=dict)
+    hit_testing: dict[str, Any] = field(default_factory=dict)
+
+
+@dataclass(slots=True)
 class KnowledgeValidationResult:
     dataset_id: str
     dataset_name: str
@@ -26,3 +38,12 @@ class KnowledgeValidationResult:
     retrieval_model: dict[str, Any] = field(default_factory=dict)
     hit_testing: dict[str, Any] = field(default_factory=dict)
     workflow_result: WorkflowSpecResult | None = None
+
+
+@dataclass(slots=True)
+class ComplexWorkflowValidationResult:
+    dataset: PreparedSampleDataset
+    external_service_url: str
+    time_tool_provider_id: str
+    time_tool_name: str
+    workflow_result: WorkflowSpecResult
