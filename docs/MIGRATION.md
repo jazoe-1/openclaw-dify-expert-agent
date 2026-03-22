@@ -59,4 +59,5 @@ python -m venv .venv
 $env:DIFY_WORKFLOW_SERVICE_API_BASE_URL="http://host.docker.internal"
 .venv\Scripts\ocde validate-sample-knowledge-base --sample-path .\examples\knowledge\ocde-sample.txt --app-name "Knowledge API Validation Workflow" --query "What is the project codename?" --workflow-mode api-retrieval --publish-workflow --json
 .venv\Scripts\ocde validate-complex-capability-workflow --sample-path .\examples\knowledge\ocde-sample.txt --app-name "Complex Capability Validation" --query "Use the knowledge base to identify the project codename, include the current Shanghai time, and report whether the HTTP probe echoed both the original request and the rewritten retrieval query." --json
+.venv\Scripts\ocde validate-advanced-node-suite --sample-path .\examples\knowledge\ocde-sample.txt --app-name-prefix "Advanced Node Suite" --query "What is the project codename, and what do the iteration and loop nodes produce?" --json
 ```

@@ -47,3 +47,17 @@ class ComplexWorkflowValidationResult:
     time_tool_provider_id: str
     time_tool_name: str
     workflow_result: WorkflowSpecResult
+
+
+@dataclass(slots=True)
+class NamedWorkflowValidationResult:
+    scenario: str
+    workflow_result: WorkflowSpecResult
+
+
+@dataclass(slots=True)
+class AdvancedNodeValidationSuiteResult:
+    iteration_workflow: NamedWorkflowValidationResult
+    loop_workflow: NamedWorkflowValidationResult
+    native_knowledge_workflow: NamedWorkflowValidationResult
+    dataset: PreparedSampleDataset | None = None

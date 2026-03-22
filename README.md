@@ -123,6 +123,27 @@ By default, the command selects the first non-multimodal chat model exposed by t
 Dify workspace so text-only workflow validation does not accidentally land on a vision-heavy
 local model.
 
+## Advanced node suite
+
+The project can also validate native advanced workflow nodes directly against the running Dify
+deployment:
+
+- `iteration`
+- `loop`
+- `knowledge-retrieval` inside a combined native advanced workflow
+
+Example:
+
+```powershell
+.venv\Scripts\ocde validate-advanced-node-suite --sample-path .\examples\knowledge\ocde-sample.txt --app-name-prefix "Advanced Node Suite" --query "What is the project codename, and what do the iteration and loop nodes produce?" --json
+```
+
+Validated on the local Dify `2.0.0-beta.2` deployment on March 22, 2026:
+
+- `iteration` succeeded and returned `["iteration item: 1", "iteration item: 2", "iteration item: 3"]`
+- `loop` succeeded and returned `{"num": 5}`
+- the combined native workflow with `knowledge-retrieval + iteration + loop` still failed because the native knowledge node hit the same backend `created_by=''` dataset query bug
+
 ## Known Dify limitation
 
 On the current local Dify deployment validated on March 22, 2026, the native workflow `knowledge-retrieval` node fails at runtime with `created_by=''` in `dataset_queries`. The project keeps the native path for compatibility, but also ships the `api-retrieval` fallback workflow mode so knowledge validation can still be executed end to end against the real Dify deployment.
@@ -131,6 +152,11 @@ On the same March 22, 2026 deployment, the complex workflow validation completed
 with the auto-selected local model `langgenius/ollama/ollama::qwen3:8b`. An explicit validation
 attempt with `langgenius/gemini/google::gemini-2.0-flash-lite` failed in that environment because
 the running Dify container did not have outbound network access.
+
+That same limitation also affects the new native advanced-node suite when `knowledge-retrieval`
+is included in the graph. The `iteration` and `loop` validations succeed on the same deployment,
+so the current boundary is specifically the native knowledge node runtime path rather than the
+advanced container nodes themselves.
 
 ## Node discovery
 

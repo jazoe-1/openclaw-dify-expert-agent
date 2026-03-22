@@ -8,6 +8,9 @@ import yaml
 import typer
 
 from openclaw_dify_expert_agent.application.services.bootstrap import BootstrapService
+from openclaw_dify_expert_agent.application.services.advanced_node_validation import (
+    AdvancedNodeValidationService,
+)
 from openclaw_dify_expert_agent.application.services.complex_capability_workflow import (
     ComplexCapabilityWorkflowService,
 )
@@ -73,6 +76,10 @@ def _http_service_workflow(settings: Settings) -> HttpServiceWorkflowService:
 
 def _knowledge_validation(settings: Settings) -> KnowledgeValidationService:
     return KnowledgeValidationService(_dify(settings))
+
+
+def _advanced_node_validation(settings: Settings) -> AdvancedNodeValidationService:
+    return AdvancedNodeValidationService(_dify(settings))
 
 
 def _complex_workflow(settings: Settings) -> ComplexCapabilityWorkflowService:
@@ -663,6 +670,108 @@ def validate_complex_capability_workflow(
         typer.echo(json.dumps(result.workflow_result.run_outputs, ensure_ascii=False, indent=2))
     if result.workflow_result.run_error:
         typer.echo(f"workflow_run_error={result.workflow_result.run_error}")
+    raise typer.Exit(code=0 if success else 1)
+
+
+@app.command("validate-advanced-node-suite")
+def validate_advanced_node_suite(
+    sample_path: Path = typer.Option(
+        ...,
+        help="Path to a sample text file that will be uploaded into a temporary dataset for native knowledge testing.",
+    ),
+    app_name_prefix: str = typer.Option(
+        ...,
+        help="Prefix used to create the iteration, loop, and native-knowledge workflow apps.",
+    ),
+    query: str = typer.Option(
+        ...,
+        help="Validation query used for the workflow runs and sample dataset hit testing.",
+    ),
+    description: str = typer.Option("", help="Description for the Dify apps."),
+    publish_workflow: bool = typer.Option(False, help="Publish each validation workflow after it succeeds."),
+    as_json: bool = typer.Option(False, "--json", help="Print JSON instead of text."),
+) -> None:
+    settings = _settings()
+    result = _advanced_node_validation(settings).validate_suite(
+        sample_path=sample_path,
+        validation_query=query,
+        app_name_prefix=app_name_prefix,
+        description=description,
+        publish_workflow=publish_workflow,
+    )
+
+    def workflow_payload(item) -> dict[str, object]:
+        workflow = item.workflow_result
+        return {
+            "scenario": item.scenario,
+            "app_id": workflow.app_id,
+            "app_name": workflow.app_name,
+            "mode": workflow.mode,
+            "draft_hash": workflow.draft_hash,
+            "workflow_run_id": workflow.workflow_run_id,
+            "task_id": workflow.task_id,
+            "run_source": workflow.run_source,
+            "run_status": workflow.run_status,
+            "run_outputs": workflow.run_outputs,
+            "run_error": workflow.run_error,
+            "published": workflow.published,
+            "published_at": workflow.published_at,
+        }
+
+    payload = {
+        "dataset": None
+        if result.dataset is None
+        else {
+            "dataset_id": result.dataset.dataset_id,
+            "dataset_name": result.dataset.dataset_name,
+            "document_id": result.dataset.document_id,
+            "document_name": result.dataset.document_name,
+            "indexing_status": result.dataset.indexing_status,
+            "query": result.dataset.query,
+            "retrieval_model": result.dataset.retrieval_model,
+            "hit_testing": result.dataset.hit_testing,
+        },
+        "iteration_workflow": workflow_payload(result.iteration_workflow),
+        "loop_workflow": workflow_payload(result.loop_workflow),
+        "native_knowledge_workflow": workflow_payload(result.native_knowledge_workflow),
+    }
+
+    success = all(
+        item.workflow_result.run_status == "succeeded"
+        for item in (
+            result.iteration_workflow,
+            result.loop_workflow,
+            result.native_knowledge_workflow,
+        )
+    )
+
+    if as_json:
+        typer.echo(json.dumps(payload, ensure_ascii=False, indent=2))
+        raise typer.Exit(code=0 if success else 1)
+
+    if result.dataset is not None:
+        typer.echo(f"dataset_id={result.dataset.dataset_id}")
+        typer.echo(f"dataset_name={result.dataset.dataset_name}")
+        typer.echo(f"document_id={result.dataset.document_id}")
+        typer.echo(f"document_name={result.dataset.document_name}")
+        typer.echo(f"indexing_status={result.dataset.indexing_status}")
+
+    for item in (
+        result.iteration_workflow,
+        result.loop_workflow,
+        result.native_knowledge_workflow,
+    ):
+        workflow = item.workflow_result
+        typer.echo(f"scenario={item.scenario}")
+        typer.echo(f"app_id={workflow.app_id}")
+        typer.echo(f"app_name={workflow.app_name}")
+        typer.echo(f"run_source={workflow.run_source}")
+        typer.echo(f"run_status={workflow.run_status}")
+        if workflow.run_outputs:
+            typer.echo(json.dumps(workflow.run_outputs, ensure_ascii=False, indent=2))
+        if workflow.run_error:
+            typer.echo(f"run_error={workflow.run_error}")
+
     raise typer.Exit(code=0 if success else 1)
 
 
