@@ -59,6 +59,15 @@ environment variables first and then auto-discovers a reasonable OpenClaw layout
 .venv\Scripts\ocde build-minimal-workflow --name "Hello Workflow" --query "Say hello in one sentence." --publish --json
 ```
 
+## Node discovery
+
+Use a real Dify app to inspect the workflow node surface exposed by the current Dify version:
+
+```powershell
+.venv\Scripts\ocde list-workflow-block-types --app-id <app-id> --json
+.venv\Scripts\ocde get-workflow-block-config --app-id <app-id> --block-type llm --json
+```
+
 ## Migration
 
 When moving to another machine or another Dify instance:

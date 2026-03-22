@@ -404,6 +404,99 @@ class DifyClient:
             self._safe_json(response),
         )
 
+    def list_default_workflow_block_configs(
+        self,
+        app_id: str,
+    ) -> tuple[ProbeResult, dict[str, Any] | None]:
+        try:
+            response = self._client.get(
+                f"/console/api/apps/{app_id}/workflows/default-workflow-block-configs",
+                headers=self._token_headers(),
+            )
+        except Exception as exc:
+            return (
+                ProbeResult(
+                    name="dify.default_block_configs",
+                    status=ProbeStatus.ERROR,
+                    detail=f"Default block config list failed: {exc}",
+                ),
+                None,
+            )
+
+        if response.status_code >= 400:
+            return (
+                ProbeResult(
+                    name="dify.default_block_configs",
+                    status=ProbeStatus.ERROR,
+                    detail=(
+                        "Default block config list failed with "
+                        f"{response.status_code}: {response.text[:300]}"
+                    ),
+                ),
+                None,
+            )
+
+        data = self._safe_json(response)
+        return (
+            ProbeResult(
+                name="dify.default_block_configs",
+                status=ProbeStatus.OK,
+                detail=f"Fetched default workflow block configs for app {app_id}",
+            ),
+            data,
+        )
+
+    def get_default_workflow_block_config(
+        self,
+        *,
+        app_id: str,
+        block_type: str,
+        filters: dict[str, Any] | None = None,
+    ) -> tuple[ProbeResult, dict[str, Any] | None]:
+        params: dict[str, str] = {}
+        if filters:
+            params["q"] = json.dumps(filters, ensure_ascii=False)
+
+        try:
+            response = self._client.get(
+                f"/console/api/apps/{app_id}/workflows/default-workflow-block-configs/{block_type}",
+                headers=self._token_headers(),
+                params=params or None,
+            )
+        except Exception as exc:
+            return (
+                ProbeResult(
+                    name="dify.default_block_config",
+                    status=ProbeStatus.ERROR,
+                    detail=f"Default block config fetch failed: {exc}",
+                ),
+                None,
+            )
+
+        if response.status_code >= 400:
+            return (
+                ProbeResult(
+                    name="dify.default_block_config",
+                    status=ProbeStatus.ERROR,
+                    detail=(
+                        "Default block config fetch failed with "
+                        f"{response.status_code}: {response.text[:300]}"
+                    ),
+                ),
+                None,
+            )
+
+        data = self._safe_json(response)
+        return (
+            ProbeResult(
+                name="dify.default_block_config",
+                status=ProbeStatus.OK,
+                detail=f"Fetched default block config for {block_type}",
+                metadata={"block_type": block_type},
+            ),
+            data,
+        )
+
     def sync_draft_workflow(
         self,
         *,

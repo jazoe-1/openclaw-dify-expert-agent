@@ -7,6 +7,7 @@ import typer
 from openclaw_dify_expert_agent.application.services.bootstrap import BootstrapService
 from openclaw_dify_expert_agent.application.services.healthcheck import HealthcheckService
 from openclaw_dify_expert_agent.application.services.minimal_workflow import MinimalWorkflowService
+from openclaw_dify_expert_agent.application.services.workflow_blocks import WorkflowBlockCatalogService
 from openclaw_dify_expert_agent.domain.models import ProbeResult
 from openclaw_dify_expert_agent.domain.workflow import MinimalWorkflowRequest
 from openclaw_dify_expert_agent.infrastructure.config.settings import Settings
@@ -27,6 +28,10 @@ def _openclaw(settings: Settings) -> OpenClawClient:
 
 def _dify(settings: Settings) -> DifyClient:
     return DifyClient(settings)
+
+
+def _workflow_blocks(settings: Settings) -> WorkflowBlockCatalogService:
+    return WorkflowBlockCatalogService(_dify(settings))
 
 
 def _print_probe(probe: ProbeResult) -> None:
@@ -77,6 +82,86 @@ def install_skill() -> None:
 def start_openclaw_gateway() -> None:
     settings = _settings()
     _print_probe(_openclaw(settings).start_gateway())
+
+
+@app.command("list-workflow-block-types")
+def list_workflow_block_types(
+    app_id: str = typer.Option(..., help="Dify app id to inspect."),
+    as_json: bool = typer.Option(False, "--json", help="Print JSON instead of text."),
+) -> None:
+    settings = _settings()
+    probe, block_types = _workflow_blocks(settings).list_block_types(app_id)
+
+    if as_json:
+        typer.echo(
+            json.dumps(
+                {
+                    "probe": {
+                        "name": probe.name,
+                        "status": probe.status.value,
+                        "detail": probe.detail,
+                        "metadata": probe.metadata,
+                    },
+                    "block_types": block_types,
+                },
+                ensure_ascii=False,
+                indent=2,
+            )
+        )
+        raise typer.Exit(code=0 if probe.status.value != "error" else 1)
+
+    _print_probe(probe)
+    for block_type in block_types:
+        typer.echo(block_type)
+    raise typer.Exit(code=0 if probe.status.value != "error" else 1)
+
+
+@app.command("get-workflow-block-config")
+def get_workflow_block_config(
+    app_id: str = typer.Option(..., help="Dify app id to inspect."),
+    block_type: str = typer.Option(..., help="Workflow block type."),
+    filters_json: str = typer.Option("", help="Optional JSON string passed as the q filter."),
+    as_json: bool = typer.Option(False, "--json", help="Print JSON instead of text."),
+) -> None:
+    settings = _settings()
+    filters = {}
+    if filters_json.strip():
+        try:
+            parsed = json.loads(filters_json)
+        except json.JSONDecodeError as exc:
+            raise typer.BadParameter(f"Invalid filters JSON: {exc}") from exc
+        if not isinstance(parsed, dict):
+            raise typer.BadParameter("filters-json must decode to a JSON object.")
+        filters = parsed
+
+    probe, payload = _workflow_blocks(settings).get_block_config(
+        app_id=app_id,
+        block_type=block_type,
+        filters=filters or None,
+    )
+
+    if as_json:
+        typer.echo(
+            json.dumps(
+                {
+                    "probe": {
+                        "name": probe.name,
+                        "status": probe.status.value,
+                        "detail": probe.detail,
+                        "metadata": probe.metadata,
+                    },
+                    "payload": payload,
+                },
+                ensure_ascii=False,
+                indent=2,
+            )
+        )
+        raise typer.Exit(code=0 if probe.status.value != "error" else 1)
+
+    _print_probe(probe)
+    if payload:
+        typer.echo(json.dumps(payload, ensure_ascii=False, indent=2))
+    raise typer.Exit(code=0 if probe.status.value != "error" else 1)
 
 
 @app.command("build-minimal-workflow")
