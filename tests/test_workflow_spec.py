@@ -1,4 +1,5 @@
 from pathlib import Path
+from uuid import UUID
 
 import json
 
@@ -73,6 +74,7 @@ class FakeDifyClient:
 class DraftFailureFallbackClient(FakeDifyClient):
     def __init__(self) -> None:
         self.deleted_api_key_id: str | None = None
+        self.published_user: str | None = None
 
     def run_draft_workflow(
         self,
@@ -111,6 +113,7 @@ class DraftFailureFallbackClient(FakeDifyClient):
         user: str,
         files: list[dict[str, object]] | None = None,
     ) -> tuple[ProbeResult, dict[str, object]]:
+        self.published_user = user
         return (
             ProbeResult(name="published_run", status=ProbeStatus.OK, detail="ok"),
             {
@@ -174,3 +177,17 @@ def test_workflow_spec_service_can_fallback_to_published_validation() -> None:
     assert result.run_source == "published"
     assert result.published is True
     assert client.deleted_api_key_id == "key-1"
+    assert client.published_user is not None
+    assert str(UUID(client.published_user)) == client.published_user
+
+
+def test_workflow_spec_normalizes_non_uuid_validation_user() -> None:
+    spec = WorkflowSpec(
+        app_name="Spec Workflow",
+        validation_query="Say hello.",
+        graph={"nodes": [], "edges": [], "viewport": {"x": 0, "y": 0, "zoom": 1}},
+        features={"retriever_resource": {"enabled": False}},
+        published_validation_user="ocde-validator",
+    )
+
+    assert str(UUID(spec.published_validation_user)) == spec.published_validation_user

@@ -32,6 +32,7 @@ class Settings(BaseSettings):
     openclaw_node_binary: str = "node"
     openclaw_skill_name: str = "dify-workflow-builder"
     openclaw_start_timeout_seconds: int = 45
+    ocde_state_dir: Path | None = None
 
     dify_base_url: str = "http://127.0.0.1"
     dify_workflow_service_api_base_url: str | None = None
@@ -48,6 +49,7 @@ class Settings(BaseSettings):
         "openclaw_repo_path",
         "openclaw_workspace_path",
         "openclaw_config_path",
+        "ocde_state_dir",
         "dify_workflow_block_catalog_path",
         mode="before",
     )
@@ -113,6 +115,12 @@ class Settings(BaseSettings):
     @property
     def log_dir(self) -> Path:
         return self.project_root / "logs"
+
+    @property
+    def expert_state_dir(self) -> Path:
+        if self.ocde_state_dir is not None:
+            return self.ocde_state_dir
+        return self.openclaw_workspace_path / ".ocde-state" / "openclaw-dify-expert-agent"
 
     @property
     def extra_workflow_block_types(self) -> list[str]:

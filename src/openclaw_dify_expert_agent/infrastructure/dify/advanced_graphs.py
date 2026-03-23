@@ -43,10 +43,27 @@ def build_knowledge_answer_workflow_graph(
     return {
         "nodes": [
             _start_node(position_x=80, position_y=180),
+            _llm_node(
+                node_id="rewrite_query_1",
+                title="检索改写",
+                description="将用户问题改写为适合知识检索的查询，并保留关键英文术语",
+                model_provider=model_provider,
+                model_name=model_name,
+                system_prompt=(
+                    "你负责把用户问题改写为适合知识库检索的中英混合查询。"
+                    "默认输出简体中文关键词，并补充必要的英文同义词、字段名和关键实体。"
+                    "例如，遇到“项目代号”时，可以补充“project codename”。"
+                    "只返回一条检索查询，不要解释。"
+                ),
+                user_prompt_template="原始用户问题：\n{{#start.query#}}",
+                position_x=380,
+                position_y=40,
+            ),
             _knowledge_retrieval_node(
                 node_id="knowledge_retrieval_1",
                 dataset_id=dataset_id,
-                position_x=380,
+                query_variable_selector=["rewrite_query_1", "text"],
+                position_x=720,
                 position_y=180,
             ),
             _llm_node(
@@ -58,9 +75,10 @@ def build_knowledge_answer_workflow_graph(
                 system_prompt=system_prompt,
                 user_prompt_template=(
                     "用户问题：\n{{#start.query#}}\n\n"
+                    "检索查询：\n{{#rewrite_query_1.text#}}\n\n"
                     "检索上下文：\n{{#knowledge_retrieval_1.result#}}"
                 ),
-                position_x=720,
+                position_x=1060,
                 position_y=180,
             ),
             _end_node(
@@ -68,12 +86,14 @@ def build_knowledge_answer_workflow_graph(
                 title="最终输出",
                 description="返回生成的答案",
                 selector=["llm_1", "text"],
-                position_x=1040,
+                position_x=1400,
                 position_y=180,
             ),
         ],
         "edges": [
-            _edge("start", "knowledge_retrieval_1", "start", "knowledge-retrieval"),
+            _edge("start", "rewrite_query_1", "start", "llm"),
+            _edge("rewrite_query_1", "knowledge_retrieval_1", "llm", "knowledge-retrieval"),
+            _edge("rewrite_query_1", "llm_1", "llm", "llm"),
             _edge("knowledge_retrieval_1", "llm_1", "knowledge-retrieval", "llm"),
             _edge("llm_1", "end_1", "llm", "end"),
         ],
@@ -135,7 +155,7 @@ def build_dataset_api_retrieval_workflow_graph(
 ) -> dict[str, Any]:
     request_body = json.dumps(
         {
-            "query": "{{#start.query#}}",
+            "query": "{{#rewrite_query_1.text#}}",
             "retrieval_model": retrieval_model,
         },
         ensure_ascii=False,
@@ -145,6 +165,22 @@ def build_dataset_api_retrieval_workflow_graph(
     return {
         "nodes": [
             _start_node(position_x=80, position_y=180),
+            _llm_node(
+                node_id="rewrite_query_1",
+                title="检索改写",
+                description="将用户问题改写为适合知识检索的查询，并保留关键英文术语",
+                model_provider=model_provider,
+                model_name=model_name,
+                system_prompt=(
+                    "你负责把用户问题改写为适合知识库检索的中英混合查询。"
+                    "默认输出简体中文关键词，并补充必要的英文同义词、字段名和关键实体。"
+                    "例如，遇到“项目代号”时，可以补充“project codename”。"
+                    "只返回一条检索查询，不要解释。"
+                ),
+                user_prompt_template="原始用户问题：\n{{#start.query#}}",
+                position_x=380,
+                position_y=40,
+            ),
             _http_node(
                 node_id="http_1",
                 title="知识库检索 API",
@@ -169,7 +205,7 @@ def build_dataset_api_retrieval_workflow_graph(
                         }
                     ],
                 },
-                position_x=380,
+                position_x=720,
                 position_y=180,
             ),
             _llm_node(
@@ -181,9 +217,10 @@ def build_dataset_api_retrieval_workflow_graph(
                 system_prompt=system_prompt,
                 user_prompt_template=(
                     "用户问题：\n{{#start.query#}}\n\n"
+                    "检索查询：\n{{#rewrite_query_1.text#}}\n\n"
                     "知识库检索 API 响应：\n{{#http_1.body#}}"
                 ),
-                position_x=720,
+                position_x=1060,
                 position_y=180,
             ),
             _end_node(
@@ -191,12 +228,14 @@ def build_dataset_api_retrieval_workflow_graph(
                 title="最终输出",
                 description="返回生成的答案",
                 selector=["llm_1", "text"],
-                position_x=1040,
+                position_x=1400,
                 position_y=180,
             ),
         ],
         "edges": [
-            _edge("start", "http_1", "start", "http-request"),
+            _edge("start", "rewrite_query_1", "start", "llm"),
+            _edge("rewrite_query_1", "http_1", "llm", "http-request"),
+            _edge("rewrite_query_1", "llm_1", "llm", "llm"),
             _edge("http_1", "llm_1", "http-request", "llm"),
             _edge("llm_1", "end_1", "llm", "end"),
         ],
@@ -828,6 +867,7 @@ def _knowledge_retrieval_node(
     *,
     node_id: str,
     dataset_id: str,
+    query_variable_selector: list[str] | None = None,
     position_x: int,
     position_y: int,
 ) -> dict[str, Any]:
@@ -837,7 +877,7 @@ def _knowledge_retrieval_node(
             "title": "知识检索",
             "desc": "检索匹配的知识库内容",
             "type": "knowledge-retrieval",
-            "query_variable_selector": ["start", "query"],
+            "query_variable_selector": query_variable_selector or ["start", "query"],
             "dataset_ids": [dataset_id],
             "retrieval_mode": "multiple",
             "multiple_retrieval_config": {

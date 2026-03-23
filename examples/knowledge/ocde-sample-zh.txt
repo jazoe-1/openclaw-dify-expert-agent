@@ -1,0 +1,5 @@
+OpenClaw Dify Expert Agent 中文样例知识库
+
+项目代号：OCDE
+主要目标：把 OpenClaw 打造成一个可复用的 Dify 工作流构建专家。
+验证短语：当被问到“这个项目的代号是什么”时，应当回答“OCDE”。

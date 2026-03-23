@@ -3,6 +3,8 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Any
 
+from openclaw_dify_expert_agent.domain.expert import MODEL_PROFILE_DEFAULT
+
 
 DEFAULT_MINIMAL_SYSTEM_PROMPT = (
     "你是一个可靠、简洁、对中文用户友好的 AI 助手。"
@@ -17,6 +19,9 @@ class MinimalWorkflowRequest:
     description: str = ""
     system_prompt: str = DEFAULT_MINIMAL_SYSTEM_PROMPT
     user_prompt_template: str = "{{#start.query#}}"
+    model_profile: str = MODEL_PROFILE_DEFAULT
+    preferred_model_provider: str | None = None
+    preferred_model_name: str | None = None
     publish: bool = False
 
 

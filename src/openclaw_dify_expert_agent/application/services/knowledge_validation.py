@@ -4,6 +4,10 @@ import time
 from pathlib import Path
 from typing import Any
 
+from openclaw_dify_expert_agent.application.services.llm_model_selection import (
+    LLMModelSelectionService,
+)
+from openclaw_dify_expert_agent.domain.expert import MODEL_PROFILE_DEFAULT
 from openclaw_dify_expert_agent.application.services.workflow_spec import WorkflowSpecService
 from openclaw_dify_expert_agent.domain.advanced_validation import (
     KnowledgeValidationResult,
@@ -23,6 +27,7 @@ class KnowledgeValidationService:
     def __init__(self, dify: DifyClient) -> None:
         self._dify = dify
         self._workflow_spec = WorkflowSpecService(dify)
+        self._model_selection = LLMModelSelectionService(dify)
 
     def create_sample_dataset_and_validate(
         self,
@@ -33,6 +38,9 @@ class KnowledgeValidationService:
         description: str = "",
         publish_workflow: bool = False,
         workflow_mode: str = "native",
+        model_profile: str = MODEL_PROFILE_DEFAULT,
+        model_provider: str | None = None,
+        model_name: str | None = None,
         indexing_timeout_seconds: int = 180,
         poll_interval_seconds: int = 3,
     ) -> KnowledgeValidationResult:
@@ -43,20 +51,25 @@ class KnowledgeValidationService:
             poll_interval_seconds=poll_interval_seconds,
         )
 
-        model_probe, model = self._dify.select_default_llm_model()
+        model_probe, model = self._model_selection.select_model(
+            profile=model_profile,
+            model_provider=model_provider,
+            model_name=model_name,
+        )
         if model_probe.status == ProbeStatus.ERROR or model is None:
             raise RuntimeError(model_probe.detail)
 
-        workflow_result = self._build_workflow_result(
+        workflow_result = self.build_existing_dataset_workflow(
             app_name=app_name,
             validation_query=validation_query,
             dataset_id=prepared.dataset_id,
             retrieval_model=prepared.retrieval_model,
-            model_provider=str(model["provider"]),
-            model_name=str(model["model"]),
             description=description,
             publish_workflow=publish_workflow,
             workflow_mode=workflow_mode,
+            model_profile=model_profile,
+            model_provider=str(model["provider"]),
+            model_name=str(model["model"]),
         )
 
         return KnowledgeValidationResult(
@@ -70,6 +83,56 @@ class KnowledgeValidationService:
             hit_testing=prepared.hit_testing,
             workflow_result=workflow_result,
         )
+
+    def build_existing_dataset_workflow(
+        self,
+        *,
+        app_name: str,
+        validation_query: str,
+        dataset_id: str,
+        retrieval_model: dict[str, Any] | None = None,
+        description: str = "",
+        publish_workflow: bool = False,
+        workflow_mode: str = "native",
+        model_profile: str = MODEL_PROFILE_DEFAULT,
+        model_provider: str | None = None,
+        model_name: str | None = None,
+    ):
+        normalized_retrieval_model = retrieval_model or self.default_retrieval_model()
+        provider = (model_provider or "").strip()
+        name = (model_name or "").strip()
+        if not provider or not name:
+            model_probe, model = self._model_selection.select_model(
+                profile=model_profile,
+                model_provider=provider or None,
+                model_name=name or None,
+            )
+            if model_probe.status == ProbeStatus.ERROR or model is None:
+                raise RuntimeError(model_probe.detail)
+            provider = str(model["provider"])
+            name = str(model["model"])
+
+        return self._build_workflow_result(
+            app_name=app_name,
+            validation_query=validation_query,
+            dataset_id=dataset_id,
+            retrieval_model=normalized_retrieval_model,
+            model_provider=provider,
+            model_name=name,
+            description=description,
+            publish_workflow=publish_workflow,
+            workflow_mode=workflow_mode,
+        )
+
+    @staticmethod
+    def default_retrieval_model() -> dict[str, Any]:
+        return {
+            "search_method": "keyword_search",
+            "reranking_enable": False,
+            "top_k": 3,
+            "score_threshold_enabled": False,
+            "score_threshold": 0.0,
+        }
 
     def prepare_sample_dataset(
         self,
@@ -91,13 +154,7 @@ class KnowledgeValidationService:
         if not isinstance(upload_file_id, str) or not upload_file_id.strip():
             raise RuntimeError("Dataset file upload response did not include an id.")
 
-        retrieval_model = {
-            "search_method": "keyword_search",
-            "reranking_enable": False,
-            "top_k": 3,
-            "score_threshold_enabled": False,
-            "score_threshold": 0.0,
-        }
+        retrieval_model = self.default_retrieval_model()
         process_rule = {
             "mode": "custom",
             "rules": {
@@ -183,7 +240,9 @@ class KnowledgeValidationService:
 
         system_prompt = (
             "你只能根据检索到的上下文回答。"
-            "请默认使用简体中文作答；如果上下文不足，请明确说明知识库中没有足够信息。"
+            "请默认使用简体中文作答，优先使用自然中文表达，并尽量把英文术语翻译成中文；"
+            "如果必须保留英文术语，请同时给出中文解释。"
+            "如果上下文不足，请明确说明知识库中没有足够信息。"
         )
         if normalized_mode == "api-retrieval":
             dataset_key_probe, dataset_key = self._dify.ensure_dataset_api_key()

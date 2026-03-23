@@ -87,6 +87,45 @@ This command inventories:
 
 If the current Dify workspace does not contain third-party or custom tools yet, discovery still works and returns zero counts for those tool kinds.
 
+## Reusable expert layer
+
+The expert layer is the OpenClaw supplement for "explore once, reuse many times". It persists:
+
+- `exploration-memory.json`
+  Real Dify workspace memory including datasets, tools, datasource plugins, and workflow block types.
+- `workflow-artifacts.json`
+  Published workflow metadata used for deterministic reuse routing.
+
+Core commands:
+
+```powershell
+.venv\Scripts\ocde refresh-exploration-memory --json
+.venv\Scripts\ocde list-blueprints --json
+.venv\Scripts\ocde list-registered-workflows --json
+.venv\Scripts\ocde plan-task-route --task "请优先复用已有能力，用简体中文回答项目代号" --sample-path .\examples\knowledge\ocde-sample-zh.txt --workflow-mode native --model-profile small_text --json
+.venv\Scripts\ocde run-expert-task --task "请优先复用已有能力，用简体中文回答项目代号" --app-name "OCDE 中文知识工作流" --sample-path .\examples\knowledge\ocde-sample-zh.txt --validation-query "请用简体中文回答：这个项目的代号是什么？" --workflow-mode native --model-profile small_text --json
+.venv\Scripts\ocde export-expert-state --output-path .\runtime\expert-state-bundle.json
+.venv\Scripts\ocde import-expert-state --input-path .\runtime\expert-state-bundle.json
+```
+
+Real expert validation completed on March 23, 2026:
+
+- `knowledge-native-zh`
+  Real build, publish, registry write, and later published-workflow reuse all succeeded with Simplified Chinese output when the indexed sample was Chinese.
+- `complex-capability-zh`
+  Real build succeeded with knowledge retrieval, HTTP probing, builtin `time/current_time`, multi-stage LLM synthesis, and Chinese output sections.
+- `advanced-node-suite-zh`
+  Real build succeeded for `iteration`, `loop`, and combined native knowledge workflow, and all generated workflows were registered for reuse.
+
+Current local Dify workspace discovery on March 23, 2026:
+
+- builtin tools: `6`
+- API tools: `0`
+- workflow tools: `0`
+- MCP tools: `0`
+
+The tool workflow builder already supports builtin, API, workflow, and MCP tools. In this specific workspace, only builtin tools were available for real execution.
+
 ## Knowledge-base validation
 
 There are two knowledge workflow modes:
@@ -104,9 +143,12 @@ $env:DIFY_WORKFLOW_SERVICE_API_BASE_URL="http://host.docker.internal"
 ```
 
 The separate `DIFY_WORKFLOW_SERVICE_API_BASE_URL` is important when Dify is deployed in Docker and workflow HTTP nodes cannot reliably call the same hostname used by the desktop-side console client.
-The default answer prompts now prefer Simplified Chinese, but retrieval recall still depends on the
-retrieval mode and the language of the indexed content. With `keyword_search`, an English-only
-sample document may not match a pure-Chinese query.
+The default answer prompts now prefer Simplified Chinese, and the expert-layer knowledge graphs
+rewrite user queries into retrieval-oriented Chinese/English mixed search queries before calling
+the native knowledge node or the dataset retrieve API. Retrieval recall still depends on the
+retrieval mode and the language of the indexed content. In the March 23, 2026 local validation,
+the Chinese sample document `examples/knowledge/ocde-sample-zh.txt` produced stable Chinese
+answers, while the English-only sample remained limited by Dify-side retrieval recall.
 
 ## Complex workflow validation
 
@@ -202,6 +244,7 @@ When moving to another machine or another Dify instance:
 3. Set the new machine's OpenClaw and Dify environment variables.
 4. If Dify runs in Docker and workflow HTTP nodes need a different reachable hostname, set `DIFY_WORKFLOW_SERVICE_API_BASE_URL`.
 5. Run `ocde install-skill` again on that machine so the installed skill wrapper rewrites its local runtime manifest.
-6. Run `ocde health --json` and a real workflow build before relying on the deployment.
+6. Optionally import a previously exported expert-state bundle to restore exploration memory and reusable workflow metadata.
+7. Run `ocde health --json` and a real workflow build before relying on the deployment.
 
 See [docs/MIGRATION.md](./docs/MIGRATION.md) for the full deployment matrix.

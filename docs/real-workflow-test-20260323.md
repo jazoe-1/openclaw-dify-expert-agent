@@ -178,3 +178,80 @@ Confirmed working on March 23, 2026:
 Current remaining quality gap:
 
 - the complex workflow can execute end to end, but its final answer prompt should be tightened so the LLM consistently reports all validated artifacts instead of only the most conservative subset
+
+## Expert reuse validation
+
+Additional real expert-layer validation was executed on March 23, 2026 with reusable routing and registry:
+
+### 6. Expert knowledge workflow with reuse
+
+Commands:
+
+```powershell
+F:\AI\openclaw-dify-expert-agent\.venv\Scripts\python -m openclaw_dify_expert_agent.interfaces.cli run-expert-task `
+  --task "请优先复用已有能力，用简体中文回答项目代号" `
+  --app-name "OCDE 中文知识工作流 20260323D" `
+  --sample-path F:\AI\openclaw-dify-expert-agent\examples\knowledge\ocde-sample-zh.txt `
+  --validation-query "请用简体中文回答：这个项目的代号是什么？" `
+  --workflow-mode native `
+  --model-profile small_text `
+  --json
+
+F:\AI\openclaw-dify-expert-agent\.venv\Scripts\python -m openclaw_dify_expert_agent.interfaces.cli run-expert-task `
+  --task "请优先复用已有能力，用简体中文回答项目代号" `
+  --app-name "OCDE 中文知识工作流 20260323D Reuse 2" `
+  --validation-query "请用简体中文回答：这个项目的代号是什么？" `
+  --workflow-mode native `
+  --model-profile small_text `
+  --json
+```
+
+Result:
+
+- first run built and published `OCDE 中文知识工作流 20260323D`
+- the workflow answered in Chinese with `这个项目的代号是 OCDE`
+- second run reused the published workflow instead of rebuilding it
+- published reuse also answered in Chinese and incremented the workflow reuse counter
+
+### 7. Expert complex workflow
+
+Command:
+
+```powershell
+F:\AI\openclaw-dify-expert-agent\.venv\Scripts\python -m openclaw_dify_expert_agent.interfaces.cli run-expert-task `
+  --task "请构建一个复杂工作流，结合知识库、HTTP 探针和时间工具，用简体中文输出结论、证据和运行检查，并回答项目代号。" `
+  --app-name "OCDE 复杂编排工作流 20260323E" `
+  --sample-path F:\AI\openclaw-dify-expert-agent\examples\knowledge\ocde-sample-zh.txt `
+  --validation-query "请结合知识库、当前时间和 HTTP 检查结果，用简体中文回答项目代号，并按结论、证据、运行检查三段输出。" `
+  --model-profile small_text `
+  --json
+```
+
+Result:
+
+- route selected `complex-capability-zh`
+- real workflow build succeeded
+- published artifact was registered
+- output contained Chinese sections for `结论 / 证据 / 运行检查`
+
+### 8. Expert advanced-node suite
+
+Command:
+
+```powershell
+F:\AI\openclaw-dify-expert-agent\.venv\Scripts\python -m openclaw_dify_expert_agent.interfaces.cli run-expert-task `
+  --task "请构建一个包含知识库、迭代、循环等高级节点的工作流，并用简体中文说明这些节点会输出什么。" `
+  --app-name "OCDE 高级节点套件 20260323F" `
+  --sample-path F:\AI\openclaw-dify-expert-agent\examples\knowledge\ocde-sample-zh.txt `
+  --validation-query "请用简体中文说明项目代号，以及迭代和循环节点会输出什么。" `
+  --model-profile small_text `
+  --json
+```
+
+Result:
+
+- route selected `advanced-node-suite-zh`
+- iteration output: `["迭代项：1", "迭代项：2", "迭代项：3"]`
+- loop output: `{"num": 5}`
+- native advanced workflow returned combined knowledge, iteration, and loop outputs
+- all generated workflows were published and written into the reusable artifact registry

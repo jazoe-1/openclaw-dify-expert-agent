@@ -3,6 +3,11 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Any
 
+from openclaw_dify_expert_agent.domain.runtime_users import (
+    DEFAULT_PUBLISHED_VALIDATION_USER_ID,
+    normalize_workflow_user_id,
+)
+
 
 @dataclass(slots=True)
 class WorkflowSpec:
@@ -18,7 +23,18 @@ class WorkflowSpec:
     environment_variables: list[dict[str, Any]] = field(default_factory=list)
     conversation_variables: list[dict[str, Any]] = field(default_factory=list)
     fallback_to_published_on_failure: bool = False
-    published_validation_user: str = "ocde-validator"
+    published_validation_user: str = DEFAULT_PUBLISHED_VALIDATION_USER_ID
+
+    def __post_init__(self) -> None:
+        self.app_name = self.app_name.strip()
+        self.mode = self.mode.strip() or "workflow"
+        self.description = self.description.strip()
+        self.marked_name = self.marked_name.strip() or "v1"
+        self.marked_comment = self.marked_comment.strip() or "created by ocde workflow spec service"
+        self.published_validation_user = normalize_workflow_user_id(
+            self.published_validation_user,
+            purpose="published-validation",
+        )
 
     @classmethod
     def from_mapping(cls, payload: dict[str, Any]) -> WorkflowSpec:
@@ -55,7 +71,10 @@ class WorkflowSpec:
         marked_comment = payload.get("marked_comment", "created by ocde workflow spec service")
         publish = payload.get("publish", False)
         fallback_to_published_on_failure = payload.get("fallback_to_published_on_failure", False)
-        published_validation_user = payload.get("published_validation_user", "ocde-validator")
+        published_validation_user = payload.get(
+            "published_validation_user",
+            DEFAULT_PUBLISHED_VALIDATION_USER_ID,
+        )
 
         if not isinstance(description, str):
             raise ValueError("spec.description must be a string.")
@@ -83,7 +102,7 @@ class WorkflowSpec:
             environment_variables=environment_variables,
             conversation_variables=conversation_variables,
             fallback_to_published_on_failure=fallback_to_published_on_failure,
-            published_validation_user=published_validation_user.strip() or "ocde-validator",
+            published_validation_user=published_validation_user,
         )
 
 

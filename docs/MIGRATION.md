@@ -33,13 +33,30 @@ Dify settings resolve in this order:
 4. If Dify workflows need to call Dify service APIs from inside Docker, set `DIFY_WORKFLOW_SERVICE_API_BASE_URL` to a hostname reachable from the container, for example `http://host.docker.internal`.
 5. Run `ocde health --json`.
 6. Run `ocde install-skill`.
-7. Run a real workflow build and validation before handing the skill to users.
+7. Optionally import a previously exported expert-state bundle if you want to carry over exploration memory and reusable workflow metadata.
+8. Run a real workflow build and validation before handing the skill to users.
 
 ## Important note about the installed skill
 
 `ocde install-skill` writes a local install manifest into the OpenClaw workspace skill directory.
 That manifest stores the runtime path for the current machine. After moving the project, rerun
 `ocde install-skill` so the manifest points at the new checkout and interpreter.
+
+## Expert-state migration
+
+The reusable expert layer is portable across machines through a JSON bundle:
+
+```powershell
+.venv\Scripts\ocde export-expert-state --output-path .\runtime\expert-state-bundle.json
+.venv\Scripts\ocde import-expert-state --input-path .\runtime\expert-state-bundle.json
+```
+
+This bundle contains:
+
+- exploration memory from the real Dify workspace
+- reusable workflow artifact metadata, including published app ids, matched capabilities, dataset bindings, tool bindings, and reuse counters
+
+Importing the bundle does not recreate Dify apps or datasets on the target machine. It restores the expert-layer memory and registry so OpenClaw can route and reuse more efficiently after you reconnect the target machine to a compatible Dify deployment.
 
 ## Snapshot artifacts
 

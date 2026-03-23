@@ -35,3 +35,15 @@ def test_explicit_workspace_and_config_drive_layout(tmp_path: Path) -> None:
 
     assert settings.openclaw_workspace_path == workspace_path
     assert settings.openclaw_config_path == config_path
+
+
+def test_expert_state_dir_defaults_under_workspace(tmp_path: Path) -> None:
+    workspace_path = (tmp_path / "workspace").resolve()
+    config_path = (tmp_path / "state" / "openclaw.json").resolve()
+
+    settings = Settings(
+        openclaw_workspace_path=workspace_path,
+        openclaw_config_path=config_path,
+    )
+
+    assert settings.expert_state_dir == workspace_path / ".ocde-state" / "openclaw-dify-expert-agent"

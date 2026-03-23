@@ -3,6 +3,10 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any
 
+from openclaw_dify_expert_agent.application.services.llm_model_selection import (
+    LLMModelSelectionService,
+)
+from openclaw_dify_expert_agent.domain.expert import MODEL_PROFILE_BALANCED_TEXT
 from openclaw_dify_expert_agent.application.services.knowledge_validation import (
     KnowledgeValidationService,
 )
@@ -24,6 +28,7 @@ class ComplexCapabilityWorkflowService:
         self._dify = dify
         self._knowledge_validation = KnowledgeValidationService(dify)
         self._workflow_spec = WorkflowSpecService(dify)
+        self._model_selection = LLMModelSelectionService(dify)
 
     def create_sample_dataset_and_validate(
         self,
@@ -36,6 +41,7 @@ class ComplexCapabilityWorkflowService:
         external_service_url: str = "https://postman-echo.com/get",
         model_provider: str | None = None,
         model_name: str | None = None,
+        model_profile: str = MODEL_PROFILE_BALANCED_TEXT,
         time_tool_provider_id: str = "time",
         time_tool_name: str = "current_time",
         time_tool_timezone: str = "Asia/Shanghai",
@@ -50,10 +56,62 @@ class ComplexCapabilityWorkflowService:
             poll_interval_seconds=poll_interval_seconds,
         )
 
-        model = self._resolve_model(
+        workflow_result = self.build_existing_dataset_workflow(
+            app_name=app_name,
+            validation_query=validation_query,
+            dataset_id=prepared.dataset_id,
+            retrieval_model=prepared.retrieval_model,
+            description=description,
+            publish_workflow=publish_workflow,
+            external_service_url=external_service_url,
+            model_provider=model_provider,
+            model_name=model_name,
+            model_profile=model_profile,
+            time_tool_provider_id=time_tool_provider_id,
+            time_tool_name=time_tool_name,
+            time_tool_timezone=time_tool_timezone,
+            time_tool_format=time_tool_format,
+        )
+        time_tool = self._resolve_time_tool(
+            provider_id_hint=time_tool_provider_id,
+            tool_name_hint=time_tool_name,
+            timezone=time_tool_timezone,
+            time_format=time_tool_format,
+        )
+
+        return ComplexWorkflowValidationResult(
+            dataset=prepared,
+            external_service_url=external_service_url,
+            time_tool_provider_id=time_tool["provider_id"],
+            time_tool_name=time_tool["tool_name"],
+            workflow_result=workflow_result,
+        )
+
+    def build_existing_dataset_workflow(
+        self,
+        *,
+        app_name: str,
+        validation_query: str,
+        dataset_id: str,
+        retrieval_model: dict[str, Any] | None = None,
+        description: str = "",
+        publish_workflow: bool = False,
+        external_service_url: str = "https://postman-echo.com/get",
+        model_provider: str | None,
+        model_name: str | None,
+        model_profile: str = MODEL_PROFILE_BALANCED_TEXT,
+        time_tool_provider_id: str = "time",
+        time_tool_name: str = "current_time",
+        time_tool_timezone: str = "Asia/Shanghai",
+        time_tool_format: str = "%Y-%m-%d %H:%M:%S",
+    ):
+        model_probe, model = self._model_selection.select_model(
+            profile=model_profile,
             model_provider=model_provider,
             model_name=model_name,
         )
+        if model_probe.status == ProbeStatus.ERROR or model is None:
+            raise RuntimeError(model_probe.detail)
 
         dataset_key_probe, dataset_key = self._dify.ensure_dataset_api_key()
         if dataset_key_probe.status == ProbeStatus.ERROR or dataset_key is None:
@@ -70,15 +128,16 @@ class ComplexCapabilityWorkflowService:
             time_format=time_tool_format,
         )
 
-        workflow_result = self._workflow_spec.build_and_validate(
+        normalized_retrieval_model = retrieval_model or self._knowledge_validation.default_retrieval_model()
+        return self._workflow_spec.build_and_validate(
             WorkflowSpec(
                 app_name=app_name,
                 validation_query=validation_query,
                 graph=build_complex_capability_workflow_graph(
-                    dataset_id=prepared.dataset_id,
+                    dataset_id=dataset_id,
                     dataset_api_key=dataset_api_key,
                     service_api_base_url=self._dify.service_api_base_url(),
-                    retrieval_model=prepared.retrieval_model,
+                    retrieval_model=normalized_retrieval_model,
                     external_service_url=external_service_url,
                     model_provider=str(model["provider"]),
                     model_name=str(model["model"]),
@@ -98,50 +157,6 @@ class ComplexCapabilityWorkflowService:
                 published_validation_user="ocde-complex-validator",
             )
         )
-
-        return ComplexWorkflowValidationResult(
-            dataset=prepared,
-            external_service_url=external_service_url,
-            time_tool_provider_id=time_tool["provider_id"],
-            time_tool_name=time_tool["tool_name"],
-            workflow_result=workflow_result,
-        )
-
-    def _resolve_model(
-        self,
-        *,
-        model_provider: str | None,
-        model_name: str | None,
-    ) -> dict[str, Any]:
-        normalized_provider = (model_provider or "").strip()
-        normalized_name = (model_name or "").strip()
-        if bool(normalized_provider) != bool(normalized_name):
-            raise ValueError("model_provider and model_name must be provided together.")
-
-        probe, models = self._dify.get_ranked_llm_models()
-        if probe.status == ProbeStatus.ERROR:
-            raise RuntimeError(probe.detail)
-
-        if not models:
-            raise RuntimeError("No chat-capable LLM model is available.")
-
-        if normalized_provider and normalized_name:
-            for item in models:
-                if item.get("provider") == normalized_provider and item.get("model") == normalized_name:
-                    return item
-            raise RuntimeError(
-                f"Requested model '{normalized_provider}::{normalized_name}' is not available in the current Dify workspace."
-            )
-
-        preferred = next(
-            (
-                item
-                for item in models
-                if not self._looks_multimodal_model(str(item.get("model") or ""))
-            ),
-            None,
-        )
-        return preferred or models[0]
 
     def _resolve_time_tool(
         self,
@@ -250,9 +265,3 @@ class ComplexCapabilityWorkflowService:
                 if isinstance(item, str) and item.strip():
                     return item
         return default
-
-    @staticmethod
-    def _looks_multimodal_model(model_name: str) -> bool:
-        lowered = model_name.strip().lower()
-        markers = ("-vl", "vision", "image", "ocr", "qvq", "video")
-        return any(marker in lowered for marker in markers)

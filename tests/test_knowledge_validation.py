@@ -157,11 +157,14 @@ def test_knowledge_validation_creates_dataset_hit_tests_and_builds_workflow(tmp_
     assert result.workflow_result is not None
     assert result.workflow_result.run_status == "succeeded"
     assert client.synced_graph is not None
+    rewrite_node = next(node for node in client.synced_graph["nodes"] if node.get("id") == "rewrite_query_1")
     llm_node = next(node for node in client.synced_graph["nodes"] if node.get("id") == "llm_1")
     retrieval_node = next(node for node in client.synced_graph["nodes"] if node.get("id") == "knowledge_retrieval_1")
     prompt_text = llm_node["data"]["prompt_template"][0]["text"]
     assert "简体中文" in prompt_text
+    assert rewrite_node["data"]["type"] == "llm"
     assert llm_node["data"]["title"] == "知识回答"
+    assert retrieval_node["data"]["query_variable_selector"] == ["rewrite_query_1", "text"]
     assert retrieval_node["data"]["title"] == "知识检索"
 
 
@@ -184,7 +187,11 @@ def test_knowledge_validation_can_build_api_retrieval_workflow(tmp_path: Path) -
         isinstance(node, dict) and node.get("data", {}).get("type") == "http-request"
         for node in client.synced_graph["nodes"]
     )
+    rewrite_node = next(node for node in client.synced_graph["nodes"] if node.get("id") == "rewrite_query_1")
     llm_node = next(node for node in client.synced_graph["nodes"] if node.get("id") == "llm_1")
+    http_node = next(node for node in client.synced_graph["nodes"] if node.get("id") == "http_1")
     prompt_text = llm_node["data"]["prompt_template"][0]["text"]
     assert "简体中文" in prompt_text
+    assert rewrite_node["data"]["type"] == "llm"
+    assert "{{#rewrite_query_1.text#}}" in http_node["data"]["body"]["data"][0]["value"]
     assert llm_node["data"]["title"] == "知识回答"

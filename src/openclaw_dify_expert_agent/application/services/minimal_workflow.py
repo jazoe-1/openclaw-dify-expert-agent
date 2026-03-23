@@ -1,5 +1,8 @@
 from __future__ import annotations
 
+from openclaw_dify_expert_agent.application.services.llm_model_selection import (
+    LLMModelSelectionService,
+)
 from openclaw_dify_expert_agent.domain.models import ProbeStatus
 from openclaw_dify_expert_agent.domain.workflow import MinimalWorkflowRequest, MinimalWorkflowResult
 from openclaw_dify_expert_agent.infrastructure.dify.client import DifyClient
@@ -12,13 +15,18 @@ from openclaw_dify_expert_agent.infrastructure.dify.graph_factory import (
 class MinimalWorkflowService:
     def __init__(self, dify: DifyClient) -> None:
         self._dify = dify
+        self._model_selection = LLMModelSelectionService(dify)
 
     def build_and_validate(self, request: MinimalWorkflowRequest) -> MinimalWorkflowResult:
         login_probe = self._dify.login()
         if login_probe.status == ProbeStatus.ERROR:
             raise RuntimeError(login_probe.detail)
 
-        model_probe, models = self._dify.get_ranked_llm_models()
+        model_probe, models = self._model_selection.rank_models(
+            profile=request.model_profile,
+            model_provider=request.preferred_model_provider,
+            model_name=request.preferred_model_name,
+        )
         if model_probe.status == ProbeStatus.ERROR or not models:
             raise RuntimeError(model_probe.detail)
 
