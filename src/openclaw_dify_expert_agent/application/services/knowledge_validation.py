@@ -182,8 +182,8 @@ class KnowledgeValidationService:
             raise ValueError("workflow_mode must be 'native' or 'api-retrieval'.")
 
         system_prompt = (
-            "Answer only from the retrieved context. "
-            "If the context is insufficient, say that the knowledge base does not contain the answer."
+            "你只能根据检索到的上下文回答。"
+            "请默认使用简体中文作答；如果上下文不足，请明确说明知识库中没有足够信息。"
         )
         if normalized_mode == "api-retrieval":
             dataset_key_probe, dataset_key = self._dify.ensure_dataset_api_key()

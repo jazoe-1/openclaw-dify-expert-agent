@@ -36,7 +36,7 @@ class AdvancedNodeValidationService:
     ) -> AdvancedNodeValidationSuiteResult:
         iteration_workflow = self._build_named_workflow(
             scenario="iteration",
-            app_name=f"{app_name_prefix} Iteration Validation",
+            app_name=f"{app_name_prefix} 迭代校验",
             validation_query=validation_query,
             graph=build_iteration_validation_workflow_graph(),
             description=description,
@@ -45,7 +45,7 @@ class AdvancedNodeValidationService:
         )
         loop_workflow = self._build_named_workflow(
             scenario="loop",
-            app_name=f"{app_name_prefix} Loop Validation",
+            app_name=f"{app_name_prefix} 循环校验",
             validation_query=validation_query,
             graph=build_loop_validation_workflow_graph(),
             description=description,
@@ -59,7 +59,7 @@ class AdvancedNodeValidationService:
         )
         native_knowledge_workflow = self._build_named_workflow(
             scenario="native-knowledge-iteration-loop",
-            app_name=f"{app_name_prefix} Native Knowledge Advanced Validation",
+            app_name=f"{app_name_prefix} 原生知识高级节点校验",
             validation_query=validation_query,
             graph=build_native_knowledge_advanced_workflow_graph(
                 dataset_id=prepared.dataset_id,

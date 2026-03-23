@@ -184,7 +184,7 @@ class ComplexCapabilityWorkflowService:
             "tool_label": self._localized_text(tool.get("label"), default=tool_name),
             "tool_description": self._localized_text(
                 tool.get("description"),
-                default=f"Builtin tool {tool_name}",
+                default=f"内置工具 {tool_name}",
             ),
             "tool_parameters": {
                 "format": {"type": "constant", "value": time_format},
@@ -245,7 +245,7 @@ class ComplexCapabilityWorkflowService:
         if isinstance(value, str) and value.strip():
             return value
         if isinstance(value, dict):
-            for key in ("en_US", "zh_Hans", "pt_BR", "ja_JP"):
+            for key in ("zh_Hans", "zh_CN", "zh_Hant", "zh_HK", "en_US", "pt_BR", "ja_JP"):
                 item = value.get(key)
                 if isinstance(item, str) and item.strip():
                     return item

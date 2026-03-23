@@ -88,8 +88,8 @@ class FakeDifyClient:
                     "tools": [
                         {
                             "name": "current_time",
-                            "label": {"en_US": "Current Time"},
-                            "description": {"en_US": "A tool for getting the current time."},
+                            "label": {"zh_Hans": "当前时间", "en_US": "Current Time"},
+                            "description": {"zh_Hans": "获取当前时间的工具。", "en_US": "A tool for getting the current time."},
                         }
                     ],
                 }
@@ -150,7 +150,7 @@ class FakeDifyClient:
                     "data": {
                         "status": "succeeded",
                         "outputs": {
-                            "text": "Answer\nProject codename: OCDE\n\nRuntime Checks\nTime tool ok\nHTTP probe ok"
+                            "text": "结论\n项目代号：OCDE\n\n运行检查\n时间工具正常\nHTTP 探针正常"
                         },
                     },
                 }
@@ -206,3 +206,28 @@ def test_complex_capability_workflow_builds_multi_capability_graph(tmp_path: Pat
         if isinstance(node, dict) and node.get("id") == "http_probe_1"
     )
     assert "rewritten:{{#rewrite_query_1.text#}}" in http_probe["data"]["params"]
+
+    rewrite_node = next(
+        node
+        for node in client.synced_graph["nodes"]
+        if isinstance(node, dict) and node.get("id") == "rewrite_query_1"
+    )
+    synthesis_node = next(
+        node
+        for node in client.synced_graph["nodes"]
+        if isinstance(node, dict) and node.get("id") == "llm_synthesis_1"
+    )
+    tool_node = next(
+        node
+        for node in client.synced_graph["nodes"]
+        if isinstance(node, dict) and node.get("id") == "tool_time_1"
+    )
+    end_node = next(
+        node
+        for node in client.synced_graph["nodes"]
+        if isinstance(node, dict) and node.get("id") == "end_1"
+    )
+    assert rewrite_node["data"]["title"] == "问题改写"
+    assert "简体中文" in synthesis_node["data"]["prompt_template"][0]["text"]
+    assert tool_node["data"]["title"] == "当前时间"
+    assert end_node["data"]["title"] == "最终输出"

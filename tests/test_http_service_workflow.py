@@ -87,3 +87,7 @@ def test_http_service_workflow_builds_http_graph() -> None:
         isinstance(node, dict) and node.get("data", {}).get("type") == "http-request"
         for node in client.synced_graph["nodes"]
     )
+    http_node = next(node for node in client.synced_graph["nodes"] if node.get("id") == "http_1")
+    end_node = next(node for node in client.synced_graph["nodes"] if node.get("id") == "end_1")
+    assert http_node["data"]["title"] == "HTTP 服务"
+    assert end_node["data"]["title"] == "最终输出"

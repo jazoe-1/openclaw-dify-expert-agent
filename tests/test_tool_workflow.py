@@ -96,3 +96,5 @@ def test_tool_workflow_builds_tool_graph() -> None:
         isinstance(node, dict) and node.get("data", {}).get("type") == "tool"
         for node in client.synced_graph["nodes"]
     )
+    end_node = next(node for node in client.synced_graph["nodes"] if node.get("id") == "end_1")
+    assert end_node["data"]["title"] == "最终输出"

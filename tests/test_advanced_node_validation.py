@@ -138,8 +138,11 @@ def test_iteration_workflow_graph_contains_iteration_shell() -> None:
     assert {"start", "code", "iteration", "iteration-start", "template-transform", "end"} <= node_types
 
     iteration_node = next(node for node in graph["nodes"] if node.get("id") == "iteration_1")
+    template_node = next(node for node in graph["nodes"] if node.get("id") == "template_transform_1")
     assert iteration_node["data"]["start_node_id"] == "iteration_1start"
     assert iteration_node["data"]["output_selector"] == ["template_transform_1", "output"]
+    assert iteration_node["data"]["title"] == "迭代"
+    assert template_node["data"]["template"] == "迭代项：{{ arg1 }}"
 
 
 def test_loop_workflow_graph_contains_loop_shell() -> None:
@@ -153,8 +156,11 @@ def test_loop_workflow_graph_contains_loop_shell() -> None:
     assert {"start", "loop", "loop-start", "assigner", "end"} <= node_types
 
     loop_node = next(node for node in graph["nodes"] if node.get("id") == "loop_1")
+    end_node = next(node for node in graph["nodes"] if node.get("id") == "end_1")
     assert loop_node["data"]["start_node_id"] == "loop_1start"
     assert loop_node["data"]["loop_variables"][0]["label"] == "num"
+    assert loop_node["data"]["title"] == "循环"
+    assert end_node["data"]["title"] == "最终输出"
 
 
 def test_native_advanced_graph_contains_knowledge_iteration_and_loop() -> None:
@@ -168,10 +174,13 @@ def test_native_advanced_graph_contains_knowledge_iteration_and_loop() -> None:
     assert {"knowledge-retrieval", "iteration", "loop", "code", "assigner", "template-transform", "end"} <= node_types
 
     synthesis_node = next(node for node in graph["nodes"] if node.get("id") == "code_synthesis_1")
+    retrieval_node = next(node for node in graph["nodes"] if node.get("id") == "knowledge_retrieval_1")
     selectors = [item["value_selector"] for item in synthesis_node["data"]["variables"]]
     assert ["knowledge_retrieval_1", "result"] in selectors
     assert ["iteration_1", "output"] in selectors
     assert ["loop_1", "num"] in selectors
+    assert retrieval_node["data"]["title"] == "知识检索"
+    assert synthesis_node["data"]["title"] == "结果汇总"
 
 
 def test_advanced_node_suite_builds_three_workflows(tmp_path: Path) -> None:

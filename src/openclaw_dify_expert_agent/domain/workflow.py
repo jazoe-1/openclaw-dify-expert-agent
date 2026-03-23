@@ -4,12 +4,18 @@ from dataclasses import dataclass, field
 from typing import Any
 
 
+DEFAULT_MINIMAL_SYSTEM_PROMPT = (
+    "你是一个可靠、简洁、对中文用户友好的 AI 助手。"
+    "请默认使用简体中文直接回答用户问题。"
+)
+
+
 @dataclass(slots=True)
 class MinimalWorkflowRequest:
     app_name: str
     validation_query: str
     description: str = ""
-    system_prompt: str = "你是一个可靠、简洁的 AI 助手。请直接回答用户问题。"
+    system_prompt: str = DEFAULT_MINIMAL_SYSTEM_PROMPT
     user_prompt_template: str = "{{#start.query#}}"
     publish: bool = False
 

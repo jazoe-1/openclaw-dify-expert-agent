@@ -10,16 +10,16 @@ def build_http_service_workflow_graph(*, service_url_template: str) -> dict[str,
             _start_node(position_x=80, position_y=180),
             _http_node(
                 node_id="http_1",
-                title="HTTP Service",
-                description="Call an external service",
+                title="HTTP 服务",
+                description="调用外部 HTTP 服务",
                 url=service_url_template,
                 position_x=380,
                 position_y=180,
             ),
             _end_node(
                 node_id="end_1",
-                title="Final Output",
-                description="Return the HTTP response body",
+                title="最终输出",
+                description="返回 HTTP 响应内容",
                 selector=["http_1", "body"],
                 position_x=700,
                 position_y=180,
@@ -51,22 +51,22 @@ def build_knowledge_answer_workflow_graph(
             ),
             _llm_node(
                 node_id="llm_1",
-                title="Answer Generator",
-                description="Answer from retrieved context",
+                title="知识回答",
+                description="根据检索上下文生成答案",
                 model_provider=model_provider,
                 model_name=model_name,
                 system_prompt=system_prompt,
                 user_prompt_template=(
-                    "Question:\n{{#start.query#}}\n\n"
-                    "Retrieved context:\n{{#knowledge_retrieval_1.result#}}"
+                    "用户问题：\n{{#start.query#}}\n\n"
+                    "检索上下文：\n{{#knowledge_retrieval_1.result#}}"
                 ),
                 position_x=720,
                 position_y=180,
             ),
             _end_node(
                 node_id="end_1",
-                title="Final Output",
-                description="Return the generated answer",
+                title="最终输出",
+                description="返回生成的答案",
                 selector=["llm_1", "text"],
                 position_x=1040,
                 position_y=180,
@@ -108,8 +108,8 @@ def build_tool_workflow_graph(
             ),
             _end_node(
                 node_id="end_1",
-                title="Final Output",
-                description="Return the tool text output",
+                title="最终输出",
+                description="返回工具文本输出",
                 selector=["tool_1", "text"],
                 position_x=700,
                 position_y=180,
@@ -147,8 +147,8 @@ def build_dataset_api_retrieval_workflow_graph(
             _start_node(position_x=80, position_y=180),
             _http_node(
                 node_id="http_1",
-                title="Dataset Retrieve API",
-                description="Call Dify dataset retrieve service API",
+                title="知识库检索 API",
+                description="调用 Dify 知识库检索服务 API",
                 url=dataset_url,
                 method="post",
                 authorization={
@@ -174,22 +174,22 @@ def build_dataset_api_retrieval_workflow_graph(
             ),
             _llm_node(
                 node_id="llm_1",
-                title="Knowledge Answer",
-                description="Answer from the dataset retrieval response",
+                title="知识回答",
+                description="根据知识库检索响应生成答案",
                 model_provider=model_provider,
                 model_name=model_name,
                 system_prompt=system_prompt,
                 user_prompt_template=(
-                    "Question:\n{{#start.query#}}\n\n"
-                    "Dataset retrieve API response:\n{{#http_1.body#}}"
+                    "用户问题：\n{{#start.query#}}\n\n"
+                    "知识库检索 API 响应：\n{{#http_1.body#}}"
                 ),
                 position_x=720,
                 position_y=180,
             ),
             _end_node(
                 node_id="end_1",
-                title="Final Output",
-                description="Return the generated answer",
+                title="最终输出",
+                description="返回生成的答案",
                 selector=["llm_1", "text"],
                 position_x=1040,
                 position_y=180,
@@ -235,23 +235,23 @@ def build_complex_capability_workflow_graph(
             _start_node(position_x=80, position_y=220),
             _llm_node(
                 node_id="rewrite_query_1",
-                title="Rewrite Query",
-                description="Rewrite the user question into a compact retrieval query",
+                title="问题改写",
+                description="将用户问题改写为简洁的检索查询",
                 model_provider=model_provider,
                 model_name=model_name,
                 system_prompt=(
-                    "Rewrite the user request into a short retrieval query. "
-                    "Preserve key nouns, names, and constraints. "
-                    "Return plain text only."
+                    "你负责把用户请求改写成简洁的检索查询。"
+                    "保留关键名词、实体名称和约束条件。"
+                    "只返回纯文本检索语句，默认使用简体中文。"
                 ),
-                user_prompt_template="Original user request:\n{{#start.query#}}",
+                user_prompt_template="原始用户请求：\n{{#start.query#}}",
                 position_x=360,
                 position_y=60,
             ),
             _http_node(
                 node_id="dataset_http_1",
-                title="Dataset Retrieve API",
-                description="Query Dify dataset retrieve API with the rewritten query",
+                title="知识库检索 API",
+                description="使用改写后的查询调用 Dify 知识库检索 API",
                 url=dataset_url,
                 method="post",
                 authorization={
@@ -289,8 +289,8 @@ def build_complex_capability_workflow_graph(
             ),
             _http_node(
                 node_id="http_probe_1",
-                title="External Echo Probe",
-                description="Call an external HTTP service with original and rewritten queries",
+                title="外部回显探针",
+                description="携带原始问题和改写查询调用外部 HTTP 服务",
                 url=external_service_url,
                 params=(
                     "original:{{#start.query#}}\n"
@@ -301,43 +301,43 @@ def build_complex_capability_workflow_graph(
             ),
             _llm_node(
                 node_id="llm_synthesis_1",
-                title="Synthesize Evidence",
-                description="Combine dataset retrieval, time tool, and HTTP probe results",
+                title="证据整合",
+                description="综合知识库检索、时间工具和 HTTP 探针结果",
                 model_provider=model_provider,
                 model_name=model_name,
                 system_prompt=(
-                    "Produce an answer grounded only in the provided artifacts. "
-                    "Use three sections: Answer, Evidence, Runtime Checks. "
-                    "If a source is missing or weak, say so explicitly."
+                    "你只能基于提供的材料作答。"
+                    "默认使用简体中文，并使用“结论、证据、运行检查”三个部分输出。"
+                    "如果某个来源缺失、无效或证据不足，必须明确说明。"
                 ),
                 user_prompt_template=(
-                    "Original request:\n{{#start.query#}}\n\n"
-                    "Rewritten retrieval query:\n{{#rewrite_query_1.text#}}\n\n"
-                    "Dataset retrieve API response:\n{{#dataset_http_1.body#}}\n\n"
-                    "Current time tool output:\n{{#tool_time_1.text#}}\n\n"
-                    "External HTTP probe response:\n{{#http_probe_1.body#}}"
+                    "原始请求：\n{{#start.query#}}\n\n"
+                    "改写后的检索查询：\n{{#rewrite_query_1.text#}}\n\n"
+                    "知识库检索 API 响应：\n{{#dataset_http_1.body#}}\n\n"
+                    "当前时间工具输出：\n{{#tool_time_1.text#}}\n\n"
+                    "外部 HTTP 探针响应：\n{{#http_probe_1.body#}}"
                 ),
                 position_x=1060,
                 position_y=140,
             ),
             _llm_node(
                 node_id="llm_review_1",
-                title="Review Answer",
-                description="Tighten the synthesized answer and remove weak claims",
+                title="答案审校",
+                description="压缩整合结果并移除缺乏依据的表述",
                 model_provider=model_provider,
                 model_name=model_name,
                 system_prompt=(
-                    "Review the draft answer for unsupported claims. "
-                    "Keep it concise, preserve structure, and remove anything not grounded in the artifacts."
+                    "请审校草稿答案，删除没有证据支撑的内容。"
+                    "默认使用简体中文，保持“结论、证据、运行检查”的结构，并尽量简洁。"
                 ),
-                user_prompt_template="Draft answer:\n{{#llm_synthesis_1.text#}}",
+                user_prompt_template="答案草稿：\n{{#llm_synthesis_1.text#}}",
                 position_x=1380,
                 position_y=140,
             ),
             _end_node(
                 node_id="end_1",
-                title="Final Output",
-                description="Return the reviewed answer",
+                title="最终输出",
+                description="返回审校后的答案",
                 selector=["llm_review_1", "text"],
                 position_x=1700,
                 position_y=140,
@@ -368,8 +368,8 @@ def build_iteration_validation_workflow_graph() -> dict[str, Any]:
             _start_node(position_x=80, position_y=280),
             _code_node(
                 node_id="code_1",
-                title="Code List",
-                description="Create a fixed numeric array for iteration testing",
+                title="代码列表",
+                description="生成固定数字数组，用于测试迭代节点",
                 code=(
                     "def main() -> dict:\n"
                     "    return {\n"
@@ -383,8 +383,8 @@ def build_iteration_validation_workflow_graph() -> dict[str, Any]:
             ),
             _iteration_node(
                 node_id=iteration_id,
-                title="Iteration",
-                description="Iterate over a fixed array and collect formatted strings",
+                title="迭代",
+                description="遍历固定数组并收集格式化结果",
                 start_node_id=iteration_start_id,
                 iterator_selector=["code_1", "result"],
                 iterator_input_type="array[number]",
@@ -405,9 +405,9 @@ def build_iteration_validation_workflow_graph() -> dict[str, Any]:
             ),
             _template_transform_node(
                 node_id="template_transform_1",
-                title="Format Item",
-                description="Format the current iteration item into a string",
-                template="iteration item: {{ arg1 }}",
+                title="格式化项目",
+                description="将当前迭代项格式化为字符串",
+                template="迭代项：{{ arg1 }}",
                 variables=[
                     {
                         "variable": "arg1",
@@ -424,8 +424,8 @@ def build_iteration_validation_workflow_graph() -> dict[str, Any]:
             ),
             _end_node_with_outputs(
                 node_id="end_1",
-                title="Final Output",
-                description="Return the iteration outputs",
+                title="最终输出",
+                description="返回迭代结果",
                 outputs=[
                     {
                         "variable": "items",
@@ -464,8 +464,8 @@ def build_loop_validation_workflow_graph() -> dict[str, Any]:
             _start_node(position_x=80, position_y=280),
             _loop_node(
                 node_id=loop_id,
-                title="Loop",
-                description="Increment a counter until it reaches five",
+                title="循环",
+                description="递增计数器直到达到五",
                 start_node_id=loop_start_id,
                 loop_count=10,
                 break_conditions=[
@@ -501,8 +501,8 @@ def build_loop_validation_workflow_graph() -> dict[str, Any]:
             ),
             _assigner_node(
                 node_id="assigner_1",
-                title="Variable Assigner",
-                description="Increment the loop counter by one",
+                title="变量赋值",
+                description="将循环计数器加一",
                 items=[
                     {
                         "variable_selector": [loop_id, "num"],
@@ -521,8 +521,8 @@ def build_loop_validation_workflow_graph() -> dict[str, Any]:
             ),
             _end_node_with_outputs(
                 node_id="end_1",
-                title="Final Output",
-                description="Return the final loop counter",
+                title="最终输出",
+                description="返回最终循环计数器",
                 outputs=[
                     {
                         "variable": "num",
@@ -571,8 +571,8 @@ def build_native_knowledge_advanced_workflow_graph(
             ),
             _code_node(
                 node_id="code_1",
-                title="Code List",
-                description="Create a fixed numeric array for iteration testing",
+                title="代码列表",
+                description="生成固定数字数组，用于测试迭代节点",
                 code=(
                     "def main() -> dict:\n"
                     "    return {\n"
@@ -586,8 +586,8 @@ def build_native_knowledge_advanced_workflow_graph(
             ),
             _iteration_node(
                 node_id=iteration_id,
-                title="Iteration",
-                description="Format each item in the generated array",
+                title="迭代",
+                description="格式化生成数组中的每一项",
                 start_node_id=iteration_start_id,
                 iterator_selector=["code_1", "result"],
                 iterator_input_type="array[number]",
@@ -608,9 +608,9 @@ def build_native_knowledge_advanced_workflow_graph(
             ),
             _template_transform_node(
                 node_id="template_transform_1",
-                title="Format Item",
-                description="Format the current iteration item into a string",
-                template="iteration item: {{ arg1 }}",
+                title="格式化项目",
+                description="将当前迭代项格式化为字符串",
+                template="迭代项：{{ arg1 }}",
                 variables=[
                     {
                         "variable": "arg1",
@@ -627,8 +627,8 @@ def build_native_knowledge_advanced_workflow_graph(
             ),
             _loop_node(
                 node_id=loop_id,
-                title="Loop",
-                description="Increment a counter until it reaches five",
+                title="循环",
+                description="递增计数器直到达到五",
                 start_node_id=loop_start_id,
                 loop_count=10,
                 break_conditions=[
@@ -664,8 +664,8 @@ def build_native_knowledge_advanced_workflow_graph(
             ),
             _assigner_node(
                 node_id="assigner_1",
-                title="Variable Assigner",
-                description="Increment the loop counter by one",
+                title="变量赋值",
+                description="将循环计数器加一",
                 items=[
                     {
                         "variable_selector": [loop_id, "num"],
@@ -684,8 +684,8 @@ def build_native_knowledge_advanced_workflow_graph(
             ),
             _code_node(
                 node_id="code_synthesis_1",
-                title="Synthesize Results",
-                description="Summarize native knowledge retrieval, iteration, and loop outputs",
+                title="结果汇总",
+                description="汇总原生知识检索、迭代和循环输出",
                 code=(
                     "def main(query: str, knowledge_result, iteration_output, loop_num) -> dict:\n"
                     "    knowledge_preview = knowledge_result\n"
@@ -712,8 +712,8 @@ def build_native_knowledge_advanced_workflow_graph(
             ),
             _end_node_with_outputs(
                 node_id="end_1",
-                title="Final Output",
-                description="Return the combined advanced-node outputs",
+                title="最终输出",
+                description="返回组合后的高级节点输出",
                 outputs=[
                     {
                         "variable": "summary",
@@ -761,12 +761,12 @@ def _start_node(*, position_x: int, position_y: int) -> dict[str, Any]:
     return {
         "id": "start",
         "data": {
-            "title": "Start",
-            "desc": "Receive user input",
+            "title": "开始",
+            "desc": "接收用户输入",
             "type": "start",
             "variables": [
                 {
-                    "label": "Query",
+                    "label": "用户问题",
                     "variable": "query",
                     "type": "paragraph",
                     "required": True,
@@ -834,8 +834,8 @@ def _knowledge_retrieval_node(
     return {
         "id": node_id,
         "data": {
-            "title": "Knowledge Retrieval",
-            "desc": "Retrieve matching dataset content",
+            "title": "知识检索",
+            "desc": "检索匹配的知识库内容",
             "type": "knowledge-retrieval",
             "query_variable_selector": ["start", "query"],
             "dataset_ids": [dataset_id],

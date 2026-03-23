@@ -24,7 +24,10 @@ from openclaw_dify_expert_agent.application.services.workflow_blocks import Work
 from openclaw_dify_expert_agent.application.services.workflow_snapshots import WorkflowBlockSnapshotService
 from openclaw_dify_expert_agent.application.services.workflow_spec import WorkflowSpecService
 from openclaw_dify_expert_agent.domain.models import ProbeResult
-from openclaw_dify_expert_agent.domain.workflow import MinimalWorkflowRequest
+from openclaw_dify_expert_agent.domain.workflow import (
+    DEFAULT_MINIMAL_SYSTEM_PROMPT,
+    MinimalWorkflowRequest,
+)
 from openclaw_dify_expert_agent.domain.workflow_spec import WorkflowSpec
 from openclaw_dify_expert_agent.infrastructure.config.settings import Settings
 from openclaw_dify_expert_agent.infrastructure.dify.block_catalog import load_block_catalog
@@ -778,10 +781,10 @@ def validate_advanced_node_suite(
 @app.command("build-minimal-workflow")
 def build_minimal_workflow(
     name: str = typer.Option(..., help="Name for the new Dify workflow app."),
-    query: str = typer.Option("Say hello in one sentence.", help="Validation query to run against the draft workflow."),
+    query: str = typer.Option("请用一句话向我问好。", help="Validation query to run against the draft workflow."),
     description: str = typer.Option("", help="Description for the Dify app."),
     system_prompt: str = typer.Option(
-        "你是一个可靠、简洁的 AI 助手。请直接回答用户问题。",
+        DEFAULT_MINIMAL_SYSTEM_PROMPT,
         help="System prompt for the LLM node.",
     ),
     user_prompt_template: str = typer.Option(

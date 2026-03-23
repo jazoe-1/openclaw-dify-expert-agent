@@ -10,6 +10,7 @@ OpenClaw integration, and Dify integration loosely coupled.
 - Use a real Dify deployment for login, probing, and validation.
 - Keep project code modular so adapters can be replaced without touching the application layer.
 - Stay portable across machines, paths, and Dify instances.
+- Make generated workflows Chinese-friendly by default, including node titles and Simplified Chinese answers.
 
 ## Structure
 
@@ -58,11 +59,14 @@ environment variables first and then auto-discovers a reasonable OpenClaw layout
 ```powershell
 .venv\Scripts\ocde health --json
 .venv\Scripts\ocde start-openclaw-gateway
-.venv\Scripts\ocde build-minimal-workflow --name "Hello Workflow" --query "Say hello in one sentence." --publish --json
+.venv\Scripts\ocde build-minimal-workflow --name "中文问候工作流" --query "请用一句话向我问好。" --publish --json
 .venv\Scripts\ocde inspect-workspace-resources --json
 .venv\Scripts\ocde build-http-service-workflow --name "HTTP Service Validation" --service-url-template "https://postman-echo.com/get?query={{#start.query#}}" --query ping --json
 .venv\Scripts\ocde build-tool-workflow --name "Builtin Time Validation" --query unused --provider-id time --provider-type builtin --provider-name time --tool-name current_time --tool-label "Current Time" --tool-parameters-file .\examples\tools\time-current-time.json --json
 ```
+
+From March 23, 2026, internally generated workflow node titles, descriptions, and default
+LLM prompts prefer Simplified Chinese so the produced workflows are more natural for Chinese users.
 
 ## Workspace resource discovery
 
@@ -96,10 +100,13 @@ Example:
 
 ```powershell
 $env:DIFY_WORKFLOW_SERVICE_API_BASE_URL="http://host.docker.internal"
-.venv\Scripts\ocde validate-sample-knowledge-base --sample-path .\examples\knowledge\ocde-sample.txt --app-name "Knowledge API Validation Workflow" --query "What is the project codename?" --workflow-mode api-retrieval --publish-workflow --json
+.venv\Scripts\ocde validate-sample-knowledge-base --sample-path .\examples\knowledge\ocde-sample.txt --app-name "知识库中文校验工作流" --query "请用简体中文回答：Project codename 是什么？" --workflow-mode api-retrieval --publish-workflow --json
 ```
 
 The separate `DIFY_WORKFLOW_SERVICE_API_BASE_URL` is important when Dify is deployed in Docker and workflow HTTP nodes cannot reliably call the same hostname used by the desktop-side console client.
+The default answer prompts now prefer Simplified Chinese, but retrieval recall still depends on the
+retrieval mode and the language of the indexed content. With `keyword_search`, an English-only
+sample document may not match a pure-Chinese query.
 
 ## Complex workflow validation
 
@@ -115,7 +122,7 @@ Example:
 
 ```powershell
 $env:DIFY_WORKFLOW_SERVICE_API_BASE_URL="http://host.docker.internal"
-.venv\Scripts\ocde validate-complex-capability-workflow --sample-path .\examples\knowledge\ocde-sample.txt --app-name "Complex Capability Validation" --query "Use the knowledge base to identify the project codename, include the current Shanghai time, and report whether the HTTP probe echoed both the original request and the rewritten retrieval query." --json
+.venv\Scripts\ocde validate-complex-capability-workflow --sample-path .\examples\knowledge\ocde-sample.txt --app-name "复杂能力中文校验" --query "请用简体中文告诉我项目代号，并说明运行检查包含哪些结果。" --json
 ```
 
 If you need to force a specific model, pass both `--model-provider` and `--model-name`.
@@ -138,25 +145,28 @@ Example:
 .venv\Scripts\ocde validate-advanced-node-suite --sample-path .\examples\knowledge\ocde-sample.txt --app-name-prefix "Advanced Node Suite" --query "What is the project codename, and what do the iteration and loop nodes produce?" --json
 ```
 
-Validated on the local Dify `2.0.0-beta.2` deployment on March 22, 2026:
+Validated on the local Dify `2.0.0-beta.2` deployment on March 23, 2026:
 
-- `iteration` succeeded and returned `["iteration item: 1", "iteration item: 2", "iteration item: 3"]`
+- `iteration` succeeded and returned `["迭代项：1", "迭代项：2", "迭代项：3"]`
 - `loop` succeeded and returned `{"num": 5}`
-- the combined native workflow with `knowledge-retrieval + iteration + loop` still failed because the native knowledge node hit the same backend `created_by=''` dataset query bug
+- the combined native workflow with `knowledge-retrieval + iteration + loop` is available again after fixing the backend `dataset_queries.created_by=''` bug in the local Dify deployment
 
-## Known Dify limitation
+## Current validation notes
 
-On the current local Dify deployment validated on March 22, 2026, the native workflow `knowledge-retrieval` node fails at runtime with `created_by=''` in `dataset_queries`. The project keeps the native path for compatibility, but also ships the `api-retrieval` fallback workflow mode so knowledge validation can still be executed end to end against the real Dify deployment.
+On March 23, 2026, the local Dify deployment validated native `knowledge-retrieval`, dataset API
+retrieval, and the complex multi-capability workflow end to end after fixing the backend
+`dataset_queries.created_by=''` issue in the local Dify source and containers.
 
-On the same March 22, 2026 deployment, the complex workflow validation completed successfully
-with the auto-selected local model `langgenius/ollama/ollama::qwen3:8b`. An explicit validation
-attempt with `langgenius/gemini/google::gemini-2.0-flash-lite` failed in that environment because
+The main remaining practical limitation is retrieval recall rather than workflow execution:
+
+- The sample validation currently uses `keyword_search`.
+- If the indexed document is English-only, a pure-Chinese query can return zero hits.
+- In that case the workflow still answers in Chinese, but it correctly reports that the knowledge base lacks enough information.
+
+On the same March 23, 2026 deployment, complex workflow validation completed successfully with the
+auto-selected local model `langgenius/ollama/ollama::qwen3:8b`. An explicit validation attempt with
+`langgenius/gemini/google::gemini-2.0-flash-lite` had previously failed in that environment because
 the running Dify container did not have outbound network access.
-
-That same limitation also affects the new native advanced-node suite when `knowledge-retrieval`
-is included in the graph. The `iteration` and `loop` validations succeed on the same deployment,
-so the current boundary is specifically the native knowledge node runtime path rather than the
-advanced container nodes themselves.
 
 ## Node discovery
 

@@ -143,8 +143,9 @@ class FakeDifyClient:
 def test_knowledge_validation_creates_dataset_hit_tests_and_builds_workflow(tmp_path: Path) -> None:
     sample_path = tmp_path / "sample.txt"
     sample_path.write_text("Project codename: OCDE", encoding="utf-8")
+    client = FakeDifyClient()
 
-    result = KnowledgeValidationService(FakeDifyClient()).create_sample_dataset_and_validate(
+    result = KnowledgeValidationService(client).create_sample_dataset_and_validate(
         sample_path=sample_path,
         validation_query="What is the project codename?",
         app_name="Knowledge Workflow",
@@ -155,6 +156,13 @@ def test_knowledge_validation_creates_dataset_hit_tests_and_builds_workflow(tmp_
     assert result.hit_testing["records"][0]["content"] == "Project codename: OCDE"
     assert result.workflow_result is not None
     assert result.workflow_result.run_status == "succeeded"
+    assert client.synced_graph is not None
+    llm_node = next(node for node in client.synced_graph["nodes"] if node.get("id") == "llm_1")
+    retrieval_node = next(node for node in client.synced_graph["nodes"] if node.get("id") == "knowledge_retrieval_1")
+    prompt_text = llm_node["data"]["prompt_template"][0]["text"]
+    assert "简体中文" in prompt_text
+    assert llm_node["data"]["title"] == "知识回答"
+    assert retrieval_node["data"]["title"] == "知识检索"
 
 
 def test_knowledge_validation_can_build_api_retrieval_workflow(tmp_path: Path) -> None:
@@ -176,3 +184,7 @@ def test_knowledge_validation_can_build_api_retrieval_workflow(tmp_path: Path) -
         isinstance(node, dict) and node.get("data", {}).get("type") == "http-request"
         for node in client.synced_graph["nodes"]
     )
+    llm_node = next(node for node in client.synced_graph["nodes"] if node.get("id") == "llm_1")
+    prompt_text = llm_node["data"]["prompt_template"][0]["text"]
+    assert "简体中文" in prompt_text
+    assert llm_node["data"]["title"] == "知识回答"
