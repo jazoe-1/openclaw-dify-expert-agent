@@ -8,12 +8,14 @@ from openclaw_dify_expert_agent.domain.expert import (
     MODEL_PROFILE_DEFAULT,
     MODEL_PROFILE_SMALL_TEXT,
 )
+from openclaw_dify_expert_agent.domain.feasibility import TaskFeasibilityProfile
 from openclaw_dify_expert_agent.domain.models import ProbeResult, ProbeStatus
 from openclaw_dify_expert_agent.infrastructure.dify.client import DifyClient
 
 
 class LLMModelSelectionService:
     SIZE_PATTERN = re.compile(r"(?<![a-z0-9])(\d+(?:\.\d+)?)b(?![a-z0-9])", re.IGNORECASE)
+    CONTEXT_PATTERN = re.compile(r"(?<![a-z0-9])(\d+)(?:k|000)(?![a-z0-9])", re.IGNORECASE)
     TOKEN_PATTERN = re.compile(r"[a-z0-9.]+", re.IGNORECASE)
 
     DIRECT_PROVIDER_PREFERENCE = (
@@ -34,6 +36,8 @@ class LLMModelSelectionService:
         profile: str = MODEL_PROFILE_DEFAULT,
         model_provider: str | None = None,
         model_name: str | None = None,
+        feasibility_profile: TaskFeasibilityProfile | None = None,
+        build_strategy: str | None = None,
     ) -> tuple[ProbeResult, list[dict[str, Any]]]:
         login_probe = self._ensure_login()
         if login_probe is not None and login_probe.status == ProbeStatus.ERROR:
@@ -104,7 +108,12 @@ class LLMModelSelectionService:
                 [*exact, *remaining],
             )
 
-        profiled = self._sort_by_profile(models=models, profile=profile)
+        profiled = self._sort_by_profile(
+            models=models,
+            profile=profile,
+            feasibility_profile=feasibility_profile,
+            build_strategy=build_strategy,
+        )
         return (
             ProbeResult(
                 name="dify.model_selection",
@@ -121,11 +130,15 @@ class LLMModelSelectionService:
         profile: str = MODEL_PROFILE_DEFAULT,
         model_provider: str | None = None,
         model_name: str | None = None,
+        feasibility_profile: TaskFeasibilityProfile | None = None,
+        build_strategy: str | None = None,
     ) -> tuple[ProbeResult, dict[str, Any] | None]:
         probe, ranked = self.rank_models(
             profile=profile,
             model_provider=model_provider,
             model_name=model_name,
+            feasibility_profile=feasibility_profile,
+            build_strategy=build_strategy,
         )
         if probe.status == ProbeStatus.ERROR or not ranked:
             return probe, None
@@ -145,21 +158,55 @@ class LLMModelSelectionService:
         *,
         models: list[dict[str, Any]],
         profile: str,
+        feasibility_profile: TaskFeasibilityProfile | None,
+        build_strategy: str | None,
     ) -> list[dict[str, Any]]:
         indexed = list(enumerate(models))
         normalized = profile.strip().lower()
+        context_requirement = self._required_context_tokens(
+            feasibility_profile=feasibility_profile,
+            build_strategy=build_strategy,
+        )
 
         if normalized == MODEL_PROFILE_SMALL_TEXT:
-            ranked = sorted(indexed, key=lambda item: self._small_text_key(item[1], item[0]))
+            ranked = sorted(
+                indexed,
+                key=lambda item: self._small_text_key(
+                    item[1],
+                    item[0],
+                    context_requirement=context_requirement,
+                ),
+            )
         elif normalized == MODEL_PROFILE_BALANCED_TEXT:
-            ranked = sorted(indexed, key=lambda item: self._balanced_text_key(item[1], item[0]))
+            ranked = sorted(
+                indexed,
+                key=lambda item: self._balanced_text_key(
+                    item[1],
+                    item[0],
+                    context_requirement=context_requirement,
+                ),
+            )
         else:
-            ranked = sorted(indexed, key=lambda item: self._default_key(item[1], item[0]))
+            ranked = sorted(
+                indexed,
+                key=lambda item: self._default_key(
+                    item[1],
+                    item[0],
+                    context_requirement=context_requirement,
+                ),
+            )
         return [item for _, item in ranked]
 
-    def _default_key(self, model: dict[str, Any], index: int) -> tuple[int, int, int, int, float, int]:
+    def _default_key(
+        self,
+        model: dict[str, Any],
+        index: int,
+        *,
+        context_requirement: int | None,
+    ) -> tuple[int, int, int, int, int, float, int]:
         provider = str(model.get("provider") or "")
         return (
+            self._context_rank(model, context_requirement),
             1 if self._looks_multimodal_model(str(model.get("model") or "")) else 0,
             1 if model.get("deprecated") else 0,
             self._provider_risk_tier(provider),
@@ -168,9 +215,16 @@ class LLMModelSelectionService:
             index,
         )
 
-    def _small_text_key(self, model: dict[str, Any], index: int) -> tuple[int, int, int, float, int]:
+    def _small_text_key(
+        self,
+        model: dict[str, Any],
+        index: int,
+        *,
+        context_requirement: int | None,
+    ) -> tuple[int, int, int, int, float, int]:
         provider = str(model.get("provider") or "")
         return (
+            self._context_rank(model, context_requirement),
             1 if self._looks_multimodal_model(str(model.get("model") or "")) else 0,
             self._provider_risk_tier(provider),
             self._provider_rank(provider),
@@ -178,7 +232,13 @@ class LLMModelSelectionService:
             index,
         )
 
-    def _balanced_text_key(self, model: dict[str, Any], index: int) -> tuple[int, int, int, float, float, int]:
+    def _balanced_text_key(
+        self,
+        model: dict[str, Any],
+        index: int,
+        *,
+        context_requirement: int | None,
+    ) -> tuple[int, int, int, int, float, float, int]:
         provider = str(model.get("provider") or "")
         size = self._estimated_model_size(str(model.get("model") or ""))
         if size >= 90:
@@ -186,6 +246,7 @@ class LLMModelSelectionService:
         else:
             distance = abs(size - 7.0)
         return (
+            self._context_rank(model, context_requirement),
             1 if self._looks_multimodal_model(str(model.get("model") or "")) else 0,
             self._provider_risk_tier(provider),
             self._provider_rank(provider),
@@ -193,6 +254,27 @@ class LLMModelSelectionService:
             size,
             index,
         )
+
+    def _required_context_tokens(
+        self,
+        *,
+        feasibility_profile: TaskFeasibilityProfile | None,
+        build_strategy: str | None,
+    ) -> int | None:
+        if feasibility_profile is None:
+            return None
+        strategy = (build_strategy or "").strip()
+        if strategy in {"knowledge-native", "knowledge-api", "complex", "advanced-suite"}:
+            return max(2048, feasibility_profile.estimated_request_tokens + 2500)
+        return max(0, feasibility_profile.direct_prompt_tokens)
+
+    def _context_rank(self, model: dict[str, Any], context_requirement: int | None) -> int:
+        if not context_requirement:
+            return 0
+        available = self._estimated_context_window(model)
+        if available is None:
+            return 1
+        return 0 if available >= context_requirement else 2
 
     def _estimated_model_size(self, model_name: str) -> float:
         lowered = model_name.strip().lower()
@@ -223,6 +305,61 @@ class LLMModelSelectionService:
                 if marker in tokens:
                     return size
         return 99.0
+
+    def _estimated_context_window(self, model: dict[str, Any]) -> int | None:
+        for key in ("context_size", "context_window", "max_input_tokens"):
+            parsed = self._parse_context_value(model.get(key))
+            if parsed is not None:
+                return parsed
+        properties = model.get("model_properties")
+        if isinstance(properties, dict):
+            for key in ("context_size", "context_window", "max_input_tokens"):
+                parsed = self._parse_context_value(properties.get(key))
+                if parsed is not None:
+                    return parsed
+        match = self.CONTEXT_PATTERN.search(str(model.get("model") or "").lower())
+        if match:
+            raw = match.group(1)
+            try:
+                value = int(raw)
+            except ValueError:
+                value = 0
+            if "k" in match.group(0).lower():
+                return value * 1000
+            if value >= 1000:
+                return value
+            return value * 1000
+        return None
+
+    def _parse_context_value(self, value: Any) -> int | None:
+        if isinstance(value, bool):
+            return None
+        if isinstance(value, int):
+            return value if value > 0 else None
+        if isinstance(value, float):
+            return int(value) if value > 0 else None
+        if not isinstance(value, str):
+            return None
+        stripped = value.strip().lower()
+        if not stripped:
+            return None
+        match = self.CONTEXT_PATTERN.search(stripped)
+        if match:
+            raw = match.group(1)
+            try:
+                number = int(raw)
+            except ValueError:
+                return None
+            if "k" in match.group(0).lower():
+                return number * 1000
+            if number >= 1000:
+                return number
+            return number * 1000
+        try:
+            parsed = int(stripped)
+        except ValueError:
+            return None
+        return parsed if parsed > 0 else None
 
     def _ensure_login(self) -> ProbeResult | None:
         login = getattr(self._dify, "login", None)

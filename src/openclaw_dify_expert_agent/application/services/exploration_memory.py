@@ -3,6 +3,9 @@ from __future__ import annotations
 from datetime import UTC, datetime
 from pathlib import Path
 
+from openclaw_dify_expert_agent.application.services.dify_capability_surface import (
+    DifyCapabilitySurfaceService,
+)
 from openclaw_dify_expert_agent.application.services.expert_state import ExpertStateService
 from openclaw_dify_expert_agent.application.services.workflow_blocks import WorkflowBlockCatalogService
 from openclaw_dify_expert_agent.application.services.workflow_snapshots import WorkflowBlockSnapshotService
@@ -28,6 +31,7 @@ class ExplorationMemoryService:
         self._workspace_resources = workspace_resources
         self._workflow_blocks = workflow_blocks
         self._workflow_snapshots = workflow_snapshots
+        self._capability_surface = DifyCapabilitySurfaceService()
 
     def load(self) -> ExplorationMemory | None:
         return self._state.load_exploration_memory()
@@ -77,6 +81,12 @@ class ExplorationMemoryService:
             block_catalog_source=block_catalog_source,
             block_snapshot_index_path=block_snapshot_index_path,
             probe_summaries=probe_summaries,
+            capability_surface=self._capability_surface.build(
+                tools_by_kind=catalog.tools_by_kind,
+                datasource_plugins=catalog.datasource_plugins,
+                datasets=catalog.datasets,
+                block_types=block_types,
+            ).to_mapping(),
         )
         path = self._state.save_exploration_memory(memory)
         return memory, path

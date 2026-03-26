@@ -217,6 +217,11 @@ def test_complex_capability_workflow_builds_multi_capability_graph(tmp_path: Pat
         for node in client.synced_graph["nodes"]
         if isinstance(node, dict) and node.get("id") == "llm_synthesis_1"
     )
+    runtime_evidence_node = next(
+        node
+        for node in client.synced_graph["nodes"]
+        if isinstance(node, dict) and node.get("id") == "runtime_evidence_1"
+    )
     tool_node = next(
         node
         for node in client.synced_graph["nodes"]
@@ -229,5 +234,96 @@ def test_complex_capability_workflow_builds_multi_capability_graph(tmp_path: Pat
     )
     assert rewrite_node["data"]["title"] == "问题改写"
     assert "简体中文" in synthesis_node["data"]["prompt_template"][0]["text"]
+    assert "status_code" in synthesis_node["data"]["prompt_template"][0]["text"]
+    assert "输出要求" in synthesis_node["data"]["prompt_template"][1]["text"]
+    assert "运行证据摘要" in synthesis_node["data"]["prompt_template"][1]["text"]
+    runtime_variables = {
+        tuple(item["value_selector"])
+        for item in runtime_evidence_node["data"]["variables"]
+        if isinstance(item, dict) and isinstance(item.get("value_selector"), list)
+    }
+    assert ("http_probe_1", "status_code") in runtime_variables
+    assert ("http_probe_1", "headers") in runtime_variables
     assert tool_node["data"]["title"] == "当前时间"
     assert end_node["data"]["title"] == "最终输出"
+
+
+def test_complex_capability_workflow_existing_dataset_path_uses_default_model_selection() -> None:
+    client = FakeDifyClient()
+
+    result = ComplexCapabilityWorkflowService(client).build_existing_dataset_workflow(
+        app_name="Complex Existing Dataset Workflow",
+        validation_query="请结合知识库、当前时间和 HTTP 检查结果回答项目代号。",
+        dataset_id="dataset-1",
+    )
+
+    assert result.run_status == "succeeded"
+    assert client.synced_graph is not None
+
+
+def test_complex_capability_workflow_adds_structured_packager_when_sections_requested() -> None:
+    client = FakeDifyClient()
+
+    result = ComplexCapabilityWorkflowService(client).build_existing_dataset_workflow(
+        app_name="Complex Structured Workflow",
+        validation_query="Please return structured output.",
+        dataset_id="dataset-1",
+        response_sections=["结论", "证据", "运行检查"],
+    )
+
+    assert result.run_status == "succeeded"
+    assert client.synced_graph is not None
+    packager_node = next(
+        node
+        for node in client.synced_graph["nodes"]
+        if isinstance(node, dict) and node.get("id") == "code_packager_1"
+    )
+    end_node = next(
+        node
+        for node in client.synced_graph["nodes"]
+        if isinstance(node, dict) and node.get("id") == "end_1"
+    )
+    assert packager_node["data"]["type"] == "code"
+    assert any(item["variable"] == "structured_output" for item in end_node["data"]["outputs"])
+
+
+def test_complex_capability_workflow_uses_contract_driven_custom_sections() -> None:
+    client = FakeDifyClient()
+
+    result = ComplexCapabilityWorkflowService(client).build_existing_dataset_workflow(
+        app_name="Complex Custom Section Workflow",
+        validation_query="请返回结构化结果。",
+        dataset_id="dataset-1",
+        response_sections=["解析结果", "关键字段", "运行说明"],
+        quality_prompt_suffix="请突出可复用字段。",
+    )
+
+    assert result.run_status == "succeeded"
+    assert client.synced_graph is not None
+    synthesis_node = next(
+        node
+        for node in client.synced_graph["nodes"]
+        if isinstance(node, dict) and node.get("id") == "llm_synthesis_1"
+    )
+    review_node = next(
+        node
+        for node in client.synced_graph["nodes"]
+        if isinstance(node, dict) and node.get("id") == "llm_review_1"
+    )
+    packager_node = next(
+        node
+        for node in client.synced_graph["nodes"]
+        if isinstance(node, dict) and node.get("id") == "code_packager_1"
+    )
+    synthesis_system_prompt = synthesis_node["data"]["prompt_template"][0]["text"]
+    synthesis_user_prompt = synthesis_node["data"]["prompt_template"][1]["text"]
+    review_system_prompt = review_node["data"]["prompt_template"][0]["text"]
+
+    assert "解析结果、关键字段、运行说明" in synthesis_system_prompt
+    assert "无论标题如何命名" in synthesis_system_prompt
+    assert "请突出可复用字段。" in synthesis_system_prompt
+    assert "status_code" in synthesis_system_prompt
+    assert "请突出可复用字段。" in review_system_prompt
+    assert "输出要求" in synthesis_user_prompt
+    assert "运行证据摘要" in synthesis_user_prompt
+    assert "解析结果" in packager_node["data"]["code"]

@@ -3,6 +3,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Any
 
+from openclaw_dify_expert_agent.domain.feasibility import TaskFeasibilityProfile
 from openclaw_dify_expert_agent.domain.expert import MODEL_PROFILE_DEFAULT
 
 
@@ -23,6 +24,8 @@ class MinimalWorkflowRequest:
     preferred_model_provider: str | None = None
     preferred_model_name: str | None = None
     publish: bool = False
+    task_profile: TaskFeasibilityProfile | None = None
+    build_strategy: str = "minimal"
 
 
 @dataclass(slots=True)

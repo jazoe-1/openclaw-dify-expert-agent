@@ -11,6 +11,18 @@ class FakeDifyClient:
     def login(self) -> ProbeResult:
         return ProbeResult(name="login", status=ProbeStatus.OK, detail="ok")
 
+    def select_default_llm_model(self) -> tuple[ProbeResult, dict[str, str]]:
+        return (
+            ProbeResult(name="model", status=ProbeStatus.OK, detail="ok"),
+            {"provider": "provider-a", "model": "model-a"},
+        )
+
+    def get_ranked_llm_models(self) -> tuple[ProbeResult, list[dict[str, str]]]:
+        return (
+            ProbeResult(name="models", status=ProbeStatus.OK, detail="ok"),
+            [{"provider": "provider-a", "model": "model-a", "mode": "chat"}],
+        )
+
     def create_app(self, *, name: str, mode: str, description: str = "") -> tuple[ProbeResult, dict[str, str]]:
         return (
             ProbeResult(name="create", status=ProbeStatus.OK, detail="ok"),
@@ -92,9 +104,40 @@ def test_tool_workflow_builds_tool_graph() -> None:
 
     assert result.run_status == "succeeded"
     assert client.synced_graph is not None
-    assert any(
-        isinstance(node, dict) and node.get("data", {}).get("type") == "tool"
+    node_types = {
+        node.get("data", {}).get("type")
         for node in client.synced_graph["nodes"]
-    )
+        if isinstance(node, dict)
+    }
+    assert "tool" in node_types
     end_node = next(node for node in client.synced_graph["nodes"] if node.get("id") == "end_1")
-    assert end_node["data"]["title"] == "最终输出"
+    assert end_node["data"]["type"] == "end"
+
+
+def test_tool_workflow_packages_structured_output_when_sections_requested() -> None:
+    client = FakeDifyClient()
+    service = ToolWorkflowService(client)
+
+    result = service.build_and_validate(
+        app_name="Tool Structured Workflow",
+        validation_query="unused",
+        provider_id="time",
+        provider_type="builtin",
+        provider_name="time",
+        tool_name="current_time",
+        tool_label="Current Time",
+        tool_description="Return current time",
+        tool_parameters={
+            "format": {"type": "constant", "value": "%Y-%m-%d %H:%M:%S"},
+            "timezone": {"type": "constant", "value": "Asia/Shanghai"},
+        },
+        synthesize_response=True,
+        response_sections=["结果", "证据", "运行说明"],
+    )
+
+    assert result.run_status == "succeeded"
+    assert client.synced_graph is not None
+    packager_node = next(node for node in client.synced_graph["nodes"] if node.get("id") == "code_packager_1")
+    end_node = next(node for node in client.synced_graph["nodes"] if node.get("id") == "end_1")
+    assert packager_node["data"]["type"] == "code"
+    assert any(item["variable"] == "structured_output" for item in end_node["data"]["outputs"])

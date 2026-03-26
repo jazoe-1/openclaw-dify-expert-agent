@@ -26,6 +26,8 @@ class MinimalWorkflowService:
             profile=request.model_profile,
             model_provider=request.preferred_model_provider,
             model_name=request.preferred_model_name,
+            feasibility_profile=request.task_profile,
+            build_strategy=request.build_strategy,
         )
         if model_probe.status == ProbeStatus.ERROR or not models:
             raise RuntimeError(model_probe.detail)

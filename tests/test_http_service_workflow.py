@@ -11,6 +11,18 @@ class FakeDifyClient:
     def login(self) -> ProbeResult:
         return ProbeResult(name="login", status=ProbeStatus.OK, detail="ok")
 
+    def select_default_llm_model(self) -> tuple[ProbeResult, dict[str, str]]:
+        return (
+            ProbeResult(name="model", status=ProbeStatus.OK, detail="ok"),
+            {"provider": "provider-a", "model": "model-a"},
+        )
+
+    def get_ranked_llm_models(self) -> tuple[ProbeResult, list[dict[str, str]]]:
+        return (
+            ProbeResult(name="models", status=ProbeStatus.OK, detail="ok"),
+            [{"provider": "provider-a", "model": "model-a", "mode": "chat"}],
+        )
+
     def create_app(self, *, name: str, mode: str, description: str = "") -> tuple[ProbeResult, dict[str, str]]:
         return (
             ProbeResult(name="create", status=ProbeStatus.OK, detail="ok"),
@@ -83,11 +95,33 @@ def test_http_service_workflow_builds_http_graph() -> None:
 
     assert result.run_status == "succeeded"
     assert client.synced_graph is not None
-    assert any(
-        isinstance(node, dict) and node.get("data", {}).get("type") == "http-request"
+    node_types = {
+        node.get("data", {}).get("type")
         for node in client.synced_graph["nodes"]
-    )
+        if isinstance(node, dict)
+    }
+    assert "http-request" in node_types
     http_node = next(node for node in client.synced_graph["nodes"] if node.get("id") == "http_1")
     end_node = next(node for node in client.synced_graph["nodes"] if node.get("id") == "end_1")
-    assert http_node["data"]["title"] == "HTTP 服务"
-    assert end_node["data"]["title"] == "最终输出"
+    assert http_node["data"]["url"] == "http://host.docker.internal:18911/solve?query={{#start.query#}}"
+    assert end_node["data"]["type"] == "end"
+
+
+def test_http_service_workflow_packages_structured_output_when_sections_requested() -> None:
+    client = FakeDifyClient()
+    service = HttpServiceWorkflowService(client)
+
+    result = service.build_and_validate(
+        app_name="HTTP Structured Workflow",
+        validation_query="ping",
+        service_url_template="http://host.docker.internal:18911/solve?query={{#start.query#}}",
+        synthesize_response=True,
+        response_sections=["结果", "证据", "运行说明"],
+    )
+
+    assert result.run_status == "succeeded"
+    assert client.synced_graph is not None
+    packager_node = next(node for node in client.synced_graph["nodes"] if node.get("id") == "code_packager_1")
+    end_node = next(node for node in client.synced_graph["nodes"] if node.get("id") == "end_1")
+    assert packager_node["data"]["type"] == "code"
+    assert any(item["variable"] == "structured_output" for item in end_node["data"]["outputs"])

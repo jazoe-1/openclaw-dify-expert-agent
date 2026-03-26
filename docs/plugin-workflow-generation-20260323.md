@@ -14,7 +14,7 @@ desktop-side `DIFY_BASE_URL` when that value is `http://127.0.0.1`.
 The local runtime was updated to use:
 
 ```env
-DIFY_WORKFLOW_SERVICE_API_BASE_URL=http://host.docker.internal
+DIFY_WORKFLOW_SERVICE_API_BASE_URL=http://api:5001
 ```
 
 Without that override, complex workflows that call Dify dataset APIs through an

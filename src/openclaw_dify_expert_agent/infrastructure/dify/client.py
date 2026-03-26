@@ -9,6 +9,7 @@ from typing import Any
 import httpx
 
 from openclaw_dify_expert_agent.domain.models import ProbeResult, ProbeStatus
+from openclaw_dify_expert_agent.domain.runtime_users import normalize_workflow_user_id
 from openclaw_dify_expert_agent.infrastructure.config.settings import Settings
 
 
@@ -17,7 +18,7 @@ class DifyClient:
         self._settings = settings
         self._client = httpx.Client(
             base_url=self._settings.dify_base_url.rstrip("/"),
-            timeout=self._settings.dify_login_timeout_seconds,
+            timeout=self._settings.dify_request_timeout_seconds,
             follow_redirects=False,
         )
 
@@ -78,7 +79,11 @@ class DifyClient:
         for endpoint in endpoints:
             for payload in payloads:
                 try:
-                    response = self._client.post(endpoint, json=payload)
+                    response = self._client.post(
+                        endpoint,
+                        json=payload,
+                        timeout=self._settings.dify_login_timeout_seconds,
+                    )
                 except Exception:
                     continue
                 if response.status_code >= 400:
@@ -111,11 +116,11 @@ class DifyClient:
             detail="Console login failed for all known endpoints.",
         )
 
-    def list_apps(self) -> tuple[ProbeResult, list[dict[str, Any]]]:
+    def list_apps(self, *, page: int = 1, limit: int = 20) -> tuple[ProbeResult, list[dict[str, Any]]]:
         last_error = "No app endpoint succeeded."
         for endpoint in (
-            "/console/api/apps?page=1&limit=20",
-            "/v1/apps?page=1&limit=20",
+            f"/console/api/apps?page={max(1, page)}&limit={max(1, limit)}",
+            f"/v1/apps?page={max(1, page)}&limit={max(1, limit)}",
         ):
             try:
                 response = self._client.get(endpoint, headers=self._token_headers())
@@ -148,6 +153,54 @@ class DifyClient:
                 detail=f"Unable to fetch apps: {last_error}",
             ),
             [],
+        )
+
+    def list_all_apps(
+        self,
+        *,
+        limit: int = 100,
+        max_pages: int = 20,
+    ) -> tuple[ProbeResult, list[dict[str, Any]]]:
+        items: list[dict[str, Any]] = []
+        seen_ids: set[str] = set()
+        last_probe: ProbeResult | None = None
+
+        for page in range(1, max(1, max_pages) + 1):
+            probe, page_items = self.list_apps(page=page, limit=limit)
+            last_probe = probe
+            if probe.status == ProbeStatus.ERROR:
+                return probe, items
+            if not page_items:
+                break
+
+            new_count = 0
+            for item in page_items:
+                app_id = str(item.get("id") or "").strip()
+                dedupe_key = app_id or json.dumps(item, ensure_ascii=False, sort_keys=True)
+                if dedupe_key in seen_ids:
+                    continue
+                seen_ids.add(dedupe_key)
+                items.append(item)
+                new_count += 1
+
+            if len(page_items) < max(1, limit) or new_count == 0:
+                break
+
+        if last_probe is None:
+            last_probe = ProbeResult(
+                name="dify.apps",
+                status=ProbeStatus.WARN,
+                detail="Unable to fetch apps: no app endpoint succeeded.",
+            )
+
+        return (
+            ProbeResult(
+                name="dify.apps",
+                status=last_probe.status,
+                detail=f"Fetched {len(items)} apps across paginated app listing.",
+                metadata={"count": len(items), "page_limit": limit},
+            ),
+            items,
         )
 
     def list_datasets(self) -> tuple[ProbeResult, list[dict[str, Any]]]:
@@ -246,15 +299,27 @@ class DifyClient:
             for item in items:
                 if item.get("model_type") != "llm":
                     continue
+                model_properties = item.get("model_properties") or {}
                 models.append(
                     {
                         "provider": provider_id,
                         "provider_label": provider.get("label"),
                         "model": item.get("model"),
                         "model_label": item.get("label"),
-                        "mode": self._nested_lookup(item, "model_properties", "mode") or "chat",
+                        "mode": model_properties.get("mode") or "chat",
                         "status": item.get("status"),
                         "deprecated": item.get("deprecated", False),
+                        "context_size": (
+                            model_properties.get("context_size")
+                            or model_properties.get("context_window")
+                            or item.get("context_size")
+                            or item.get("context_window")
+                        ),
+                        "max_input_tokens": (
+                            model_properties.get("max_input_tokens")
+                            or item.get("max_input_tokens")
+                        ),
+                        "model_properties": model_properties,
                     }
                 )
 
@@ -458,6 +523,54 @@ class DifyClient:
                 name="dify.upload_dataset_file",
                 status=ProbeStatus.OK,
                 detail=f"Uploaded dataset file {file_path.name}",
+                metadata={"file_name": file_path.name},
+            ),
+            data,
+        )
+
+    def upload_workflow_runtime_file(
+        self,
+        *,
+        app_token: str,
+        user: str,
+        file_path: Path,
+    ) -> tuple[ProbeResult, dict[str, Any] | None]:
+        mime_type = mimetypes.guess_type(file_path.name)[0] or "application/octet-stream"
+        normalized_user = normalize_workflow_user_id(user, purpose="workflow-file-upload")
+        try:
+            with file_path.open("rb") as handle:
+                response = self._client.post(
+                    "/v1/files/upload",
+                    headers={"Authorization": f"Bearer {app_token}"},
+                    data={"user": normalized_user},
+                    files={"file": (file_path.name, handle, mime_type)},
+                )
+        except Exception as exc:
+            return (
+                ProbeResult(
+                    name="dify.upload_workflow_runtime_file",
+                    status=ProbeStatus.ERROR,
+                    detail=f"Workflow runtime file upload failed: {exc}",
+                ),
+                None,
+            )
+
+        if response.status_code >= 400:
+            return (
+                ProbeResult(
+                    name="dify.upload_workflow_runtime_file",
+                    status=ProbeStatus.ERROR,
+                    detail=f"Workflow runtime file upload failed with {response.status_code}: {response.text[:300]}",
+                ),
+                None,
+            )
+
+        data = self._safe_json(response)
+        return (
+            ProbeResult(
+                name="dify.upload_workflow_runtime_file",
+                status=ProbeStatus.OK,
+                detail=f"Uploaded workflow runtime file {file_path.name}",
                 metadata={"file_name": file_path.name},
             ),
             data,
@@ -752,6 +865,41 @@ class DifyClient:
             payload,
         )
 
+    def delete_dataset(self, dataset_id: str) -> ProbeResult:
+        endpoints = (
+            ("DELETE", f"/console/api/datasets/{dataset_id}"),
+            ("POST", f"/console/api/datasets/{dataset_id}/delete"),
+        )
+
+        last_error = "No deletion endpoint succeeded."
+        for method, endpoint in endpoints:
+            try:
+                response = self._client.request(
+                    method,
+                    endpoint,
+                    headers=self._token_headers(),
+                )
+            except Exception as exc:
+                last_error = str(exc)
+                continue
+
+            if response.status_code in {200, 204}:
+                return ProbeResult(
+                    name="dify.delete_dataset",
+                    status=ProbeStatus.OK,
+                    detail=f"Deleted dataset {dataset_id} via {endpoint}",
+                    metadata={"endpoint": endpoint, "method": method, "dataset_id": dataset_id},
+                )
+
+            last_error = f"{endpoint} -> {response.status_code}: {response.text[:300]}"
+
+        return ProbeResult(
+            name="dify.delete_dataset",
+            status=ProbeStatus.ERROR,
+            detail=f"Dataset deletion failed for {dataset_id}: {last_error}",
+            metadata={"dataset_id": dataset_id},
+        )
+
     def service_api_base_url(self) -> str:
         return f"{self._settings.workflow_service_api_base_url}/v1"
 
@@ -827,6 +975,40 @@ class DifyClient:
                 metadata={"api_key_id": data.get("id")},
             ),
             data,
+        )
+
+    def delete_app(self, app_id: str) -> ProbeResult:
+        endpoints = (
+            ("DELETE", f"/console/api/apps/{app_id}"),
+            ("POST", f"/console/api/apps/{app_id}/delete"),
+        )
+
+        last_error = "No deletion endpoint succeeded."
+        for method, endpoint in endpoints:
+            try:
+                response = self._client.request(
+                    method,
+                    endpoint,
+                    headers=self._token_headers(),
+                )
+            except Exception as exc:
+                last_error = str(exc)
+                continue
+
+            if response.status_code in {200, 204}:
+                return ProbeResult(
+                    name="dify.delete_app",
+                    status=ProbeStatus.OK,
+                    detail=f"Deleted app {app_id} via {endpoint}",
+                    metadata={"endpoint": endpoint, "method": method},
+                )
+
+            last_error = f"{endpoint} -> {response.status_code}: {response.text[:300]}"
+
+        return ProbeResult(
+            name="dify.delete_app",
+            status=ProbeStatus.ERROR,
+            detail=f"App deletion failed for {app_id}: {last_error}",
         )
 
     def delete_app_api_key(self, app_id: str, api_key_id: str) -> ProbeResult:
@@ -1047,6 +1229,7 @@ class DifyClient:
         files: list[dict[str, Any]] | None = None,
     ) -> tuple[ProbeResult, list[dict[str, Any]]]:
         events: list[dict[str, Any]] = []
+        current_event_name = ""
         try:
             with self._client.stream(
                 "POST",
@@ -1055,6 +1238,7 @@ class DifyClient:
                 json={"inputs": inputs, "files": files or []},
             ) as response:
                 if response.status_code >= 400:
+                    response.read()
                     return (
                         ProbeResult(
                             name="dify.run_draft",
@@ -1068,15 +1252,22 @@ class DifyClient:
                     if not line:
                         continue
                     if line.startswith("event: "):
-                        events.append({"event": line.removeprefix("event: ").strip()})
+                        current_event_name = line.removeprefix("event: ").strip()
+                        events.append({"event": current_event_name})
                         continue
                     if not line.startswith("data: "):
                         continue
                     raw = line.removeprefix("data: ").strip()
                     try:
-                        events.append(json.loads(raw))
+                        payload = json.loads(raw)
                     except Exception:
-                        events.append({"event": "raw", "raw": raw})
+                        payload = {"event": current_event_name or "raw", "raw": raw}
+                    else:
+                        if isinstance(payload, dict) and current_event_name and "event" not in payload:
+                            payload = {"event": current_event_name, **payload}
+                    events.append(payload)
+                    if isinstance(payload, dict) and payload.get("event") == "workflow_finished":
+                        break
         except Exception as exc:
             return (
                 ProbeResult(
@@ -1173,6 +1364,7 @@ class DifyClient:
                     "response_mode": "blocking",
                     "user": user,
                 },
+                timeout=self._settings.dify_workflow_run_timeout_seconds,
             )
         except Exception as exc:
             return (
@@ -1218,6 +1410,7 @@ class DifyClient:
             response = self._client.get(
                 "/console/api/account/profile",
                 headers=self._token_headers(),
+                timeout=self._settings.dify_login_timeout_seconds,
             )
         except Exception as exc:
             return ProbeResult(

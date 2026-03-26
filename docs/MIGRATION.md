@@ -30,7 +30,7 @@ Dify settings resolve in this order:
 1. Clone the repository to the new machine.
 2. Create a new virtual environment and run `pip install -e .[dev]`.
 3. Set the new OpenClaw and Dify environment variables for that machine.
-4. If Dify workflows need to call Dify service APIs from inside Docker, set `DIFY_WORKFLOW_SERVICE_API_BASE_URL` to a hostname reachable from the container, for example `http://host.docker.internal`.
+4. If Dify workflows need to call Dify service APIs from inside Docker, set `DIFY_WORKFLOW_SERVICE_API_BASE_URL` to a hostname reachable from the container. For the standard Docker Compose deployment, prefer `http://api:5001`. Use `http://host.docker.internal` only when your own deployment topology requires it.
 5. Run `ocde health --json`.
 6. Run `ocde install-skill`.
 7. Optionally import a previously exported expert-state bundle if you want to carry over exploration memory and reusable workflow metadata.
@@ -73,7 +73,7 @@ python -m venv .venv
 .venv\Scripts\ocde health --json
 .venv\Scripts\ocde install-skill
 .venv\Scripts\ocde build-minimal-workflow --name "Smoke Test" --query "Say hello in one sentence." --json
-$env:DIFY_WORKFLOW_SERVICE_API_BASE_URL="http://host.docker.internal"
+$env:DIFY_WORKFLOW_SERVICE_API_BASE_URL="http://api:5001"
 .venv\Scripts\ocde validate-sample-knowledge-base --sample-path .\examples\knowledge\ocde-sample.txt --app-name "Knowledge API Validation Workflow" --query "What is the project codename?" --workflow-mode api-retrieval --publish-workflow --json
 .venv\Scripts\ocde validate-complex-capability-workflow --sample-path .\examples\knowledge\ocde-sample.txt --app-name "Complex Capability Validation" --query "Use the knowledge base to identify the project codename, include the current Shanghai time, and report whether the HTTP probe echoed both the original request and the rewritten retrieval query." --json
 .venv\Scripts\ocde validate-advanced-node-suite --sample-path .\examples\knowledge\ocde-sample.txt --app-name-prefix "Advanced Node Suite" --query "What is the project codename, and what do the iteration and loop nodes produce?" --json

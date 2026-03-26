@@ -103,5 +103,20 @@
     "default_validation_query": "请用简体中文说明项目代号，以及迭代和循环节点会输出什么。",
     "publish_by_default": true,
     "prefer_small_model": true
+  },
+  {
+    "blueprint_id": "long-text-analysis-zh",
+    "title": "中文长文本分析工作流",
+    "summary": "适合对上传文档、长篇报告、合同或多页资料进行分块分析和中文归纳。",
+    "scenario": "long-text-analysis",
+    "build_strategy": "long-text-analysis",
+    "route_keywords": ["长文本", "长文档", "文档分析", "阅读理解", "合同分析", "报告分析", "long text", "document analysis"],
+    "required_inputs": ["document_source"],
+    "optional_inputs": ["analysis_goal"],
+    "required_capabilities": ["iteration", "llm"],
+    "node_types": ["start", "code", "iteration", "llm", "end"],
+    "default_validation_query": "请用简体中文总结这份长文档的关键信息和风险。",
+    "publish_by_default": true,
+    "prefer_small_model": false
   }
 ]

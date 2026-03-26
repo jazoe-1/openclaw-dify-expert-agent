@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -7,13 +8,23 @@ from typing import Any
 from openclaw_dify_expert_agent.application.services.advanced_node_validation import (
     AdvancedNodeValidationService,
 )
-from openclaw_dify_expert_agent.application.services.blueprint_registry import (
-    BlueprintRegistryService,
+from openclaw_dify_expert_agent.application.services.artifact_lifecycle_governor import (
+    ArtifactLifecycleGovernorService,
 )
+from openclaw_dify_expert_agent.application.services.execution_observability import (
+    ExecutionObservabilityService,
+)
+from openclaw_dify_expert_agent.application.services.blueprint_registry import BlueprintRegistryService
 from openclaw_dify_expert_agent.application.services.complex_capability_workflow import (
     ComplexCapabilityWorkflowService,
 )
+from openclaw_dify_expert_agent.application.services.expert_quality_evaluator import (
+    ExpertQualityEvaluatorService,
+)
 from openclaw_dify_expert_agent.application.services.expert_state import ExpertStateService
+from openclaw_dify_expert_agent.application.services.expert_workflow_tuner import (
+    ExpertWorkflowTunerService,
+)
 from openclaw_dify_expert_agent.application.services.exploration_memory import (
     ExplorationMemoryService,
 )
@@ -23,25 +34,55 @@ from openclaw_dify_expert_agent.application.services.http_service_workflow impor
 from openclaw_dify_expert_agent.application.services.knowledge_validation import (
     KnowledgeValidationService,
 )
+from openclaw_dify_expert_agent.application.services.long_text_analysis_workflow import (
+    LongTextAnalysisWorkflowService,
+)
 from openclaw_dify_expert_agent.application.services.minimal_workflow import (
     MinimalWorkflowService,
 )
 from openclaw_dify_expert_agent.application.services.published_workflow import (
     PublishedWorkflowService,
 )
+from openclaw_dify_expert_agent.application.services.runtime_file_ingestion import (
+    RuntimeFileIngestionService,
+)
+from openclaw_dify_expert_agent.application.services.strategy_guard import StrategyGuardService
 from openclaw_dify_expert_agent.application.services.task_router import TaskRouterService
+from openclaw_dify_expert_agent.application.services.task_feasibility_profiler import (
+    TaskFeasibilityProfilerService,
+)
+from openclaw_dify_expert_agent.application.services.tool_definition_resolver import (
+    ToolDefinitionResolverService,
+)
 from openclaw_dify_expert_agent.application.services.tool_workflow import ToolWorkflowService
+from openclaw_dify_expert_agent.application.services.workflow_publication import (
+    WorkflowPublicationService,
+)
 from openclaw_dify_expert_agent.domain.expert import (
+    TASK_ROUTE_BUILD_BLUEPRINT,
+    TASK_ROUTE_MISSING_INPUTS,
+    TASK_ROUTE_REUSE_PUBLISHED,
     CapabilityBlueprint,
     ExpertTaskRequest,
     ExpertTaskResult,
     TaskRouteDecision,
     WorkflowArtifactRecord,
-    TASK_ROUTE_BUILD_BLUEPRINT,
-    TASK_ROUTE_MISSING_INPUTS,
-    TASK_ROUTE_REUSE_PUBLISHED,
 )
-from openclaw_dify_expert_agent.domain.workflow import MinimalWorkflowRequest
+from openclaw_dify_expert_agent.domain.quality import ExpertQualityEvaluation, WorkflowTuningAttempt
+from openclaw_dify_expert_agent.domain.runtime_inputs import (
+    FILE_KIND_CODE,
+    FILE_KIND_DOCUMENT,
+    FILE_KIND_SPREADSHEET,
+    FILE_KIND_TEXT,
+    RUNTIME_FILE_MODE_DATASET_BOUND,
+    RUNTIME_FILE_MODE_NONE,
+    RUNTIME_FILE_MODE_NORMALIZE_TO_TEXT,
+    WorkflowInputContract,
+)
+from openclaw_dify_expert_agent.domain.workflow import (
+    DEFAULT_MINIMAL_SYSTEM_PROMPT,
+    MinimalWorkflowRequest,
+)
 from openclaw_dify_expert_agent.domain.workflow_spec import WorkflowSpecResult
 
 
@@ -54,24 +95,44 @@ class ExpertTaskExecutorService:
         blueprints: BlueprintRegistryService,
         router: TaskRouterService,
         published_workflows: PublishedWorkflowService,
+        publisher: WorkflowPublicationService,
+        evaluator: ExpertQualityEvaluatorService,
+        tuner: ExpertWorkflowTunerService,
         minimal_workflow: MinimalWorkflowService,
         http_workflow: HttpServiceWorkflowService,
         tool_workflow: ToolWorkflowService,
         knowledge_validation: KnowledgeValidationService,
         complex_workflow: ComplexCapabilityWorkflowService,
         advanced_nodes: AdvancedNodeValidationService,
+        long_text_workflow: LongTextAnalysisWorkflowService | None = None,
+        runtime_file_ingestion: RuntimeFileIngestionService | None = None,
+        feasibility_profiler: TaskFeasibilityProfilerService | None = None,
+        strategy_guard: StrategyGuardService | None = None,
+        tool_resolver: ToolDefinitionResolverService | None = None,
+        artifact_governor: ArtifactLifecycleGovernorService | None = None,
+        observability: ExecutionObservabilityService | None = None,
     ) -> None:
         self._state = state
         self._memory = memory
         self._blueprints = blueprints
         self._router = router
         self._published_workflows = published_workflows
+        self._publisher = publisher
+        self._evaluator = evaluator
+        self._tuner = tuner
         self._minimal_workflow = minimal_workflow
         self._http_workflow = http_workflow
         self._tool_workflow = tool_workflow
         self._knowledge_validation = knowledge_validation
         self._complex_workflow = complex_workflow
         self._advanced_nodes = advanced_nodes
+        self._long_text_workflow = long_text_workflow
+        self._runtime_file_ingestion = runtime_file_ingestion or RuntimeFileIngestionService()
+        self._feasibility_profiler = feasibility_profiler or TaskFeasibilityProfilerService()
+        self._strategy_guard = strategy_guard or StrategyGuardService()
+        self._tool_resolver = tool_resolver or ToolDefinitionResolverService()
+        self._artifact_governor = artifact_governor or ArtifactLifecycleGovernorService()
+        self._observability = observability
 
     def execute(self, request: ExpertTaskRequest) -> ExpertTaskResult:
         memory = self._memory.load()
@@ -81,6 +142,13 @@ class ExpertTaskExecutorService:
                 snapshot_blocks=bool(request.reference_app_id),
             )
 
+        prepared = self._runtime_file_ingestion.normalize_request(request)
+        request = prepared.request
+        request = self._tool_resolver.resolve_request(
+            request=request,
+            exploration_memory=memory,
+        )
+
         artifacts = self._state.list_workflow_artifacts()
         blueprints = self._blueprints.list_blueprints()
         route = self._router.route(
@@ -88,6 +156,19 @@ class ExpertTaskExecutorService:
             blueprints=blueprints,
             workflow_artifacts=artifacts,
             exploration_memory=memory,
+        )
+        self._record_event(
+            event_type="expert.route.selected",
+            payload={
+                "task": request.task,
+                "app_name": request.app_name,
+                "route_action": route.action,
+                "blueprint_id": route.blueprint_id,
+                "artifact_record_id": route.artifact_record_id,
+                "planning_source": route.planning_source,
+                "execution_contract_summary": route.execution_contract_summary,
+                "feasibility_summary": route.feasibility_summary,
+            },
         )
 
         if route.action == TASK_ROUTE_REUSE_PUBLISHED:
@@ -99,23 +180,116 @@ class ExpertTaskExecutorService:
                     run_status="failed",
                     run_error="Route selected a reusable workflow record that no longer exists.",
                 )
+
             validation_query = request.validation_query.strip() or request.task.strip()
-            result = self._published_workflows.run(
+            workflow_result = self._published_workflows.run(
                 app_id=artifact.app_id,
                 app_name=artifact.app_name,
                 mode=artifact.mode,
-                inputs={"query": validation_query},
+                inputs=self._reuse_inputs(request=request, artifact=artifact, validation_query=validation_query),
+                runtime_files=request.runtime_files if artifact.input_contract.accepts_runtime_files else None,
             )
-            updated_artifact = self._state.increment_reuse(artifact.record_id) or artifact
-            return ExpertTaskResult(
+            blueprint = self._find_blueprint(artifact.blueprint_id, blueprints)
+            evaluation = self._evaluator.evaluate(
+                request=request,
                 route=route,
-                workflow_result=result,
-                exploration_memory=memory,
-                reused_artifact=updated_artifact,
-                run_status=result.run_status,
-                run_outputs=result.run_outputs,
-                run_error=result.run_error,
+                blueprint=blueprint,
+                workflow_result=workflow_result,
+                evaluation_mode="reuse",
             )
+            updated_artifact = self._update_artifact_outcome(
+                artifact=artifact,
+                workflow_result=workflow_result,
+                evaluation=evaluation,
+                increment_reuse=evaluation.passed,
+            )
+            self._record_event(
+                event_type="expert.reuse.completed",
+                payload={
+                    "artifact_record_id": updated_artifact.record_id,
+                    "app_id": updated_artifact.app_id,
+                    "run_status": workflow_result.run_status,
+                    "quality_score": evaluation.score,
+                    "quality_passed": evaluation.passed,
+                    "lifecycle_status": updated_artifact.lifecycle_status,
+                },
+            )
+            if evaluation.passed:
+                return ExpertTaskResult(
+                    route=route,
+                    workflow_result=workflow_result,
+                    exploration_memory=memory,
+                    reused_artifact=updated_artifact,
+                    run_status=workflow_result.run_status,
+                    run_outputs=workflow_result.run_outputs,
+                    run_error=workflow_result.run_error,
+                    evaluation=evaluation,
+                    quality_gate_passed=True,
+                )
+
+            if not request.auto_tune or blueprint is None:
+                return ExpertTaskResult(
+                    route=route,
+                    workflow_result=workflow_result,
+                    exploration_memory=memory,
+                    reused_artifact=updated_artifact,
+                    run_status="failed",
+                    run_outputs=workflow_result.run_outputs,
+                    run_error=self._quality_gate_error(evaluation, workflow_result.run_error),
+                    evaluation=evaluation,
+                    quality_gate_passed=False,
+                )
+
+            rebuild_request = self._hydrate_rebuild_request(
+                request=request,
+                artifact=updated_artifact,
+            )
+            missing_inputs = self._missing_blueprint_inputs(
+                blueprint=blueprint,
+                request=rebuild_request,
+            )
+            if missing_inputs:
+                return ExpertTaskResult(
+                    route=route,
+                    workflow_result=workflow_result,
+                    exploration_memory=memory,
+                    reused_artifact=updated_artifact,
+                    run_status="failed",
+                    run_outputs=workflow_result.run_outputs,
+                    run_error=(
+                        f"{self._quality_gate_error(evaluation, workflow_result.run_error)} | "
+                        f"Rebuild skipped due to missing inputs: {', '.join(missing_inputs)}"
+                    ),
+                    evaluation=evaluation,
+                    quality_gate_passed=False,
+                )
+
+            rebuild_route = TaskRouteDecision(
+                action=TASK_ROUTE_BUILD_BLUEPRINT,
+                reason=f"Reusable workflow {artifact.app_name} did not pass the quality gate; rebuilding from blueprint.",
+                blueprint_id=blueprint.blueprint_id,
+                artifact_record_id=artifact.record_id,
+                required_capabilities=blueprint.required_capabilities,
+                recommended_model_profile=request.model_profile.strip() or route.recommended_model_profile,
+                confidence=route.confidence,
+                planning_source=route.planning_source,
+                planning_summary=route.planning_summary,
+                intent_tags=route.intent_tags,
+                strategy_hints=route.strategy_hints,
+                feasibility_profile=route.feasibility_profile,
+                feasibility_summary=route.feasibility_summary,
+                feasibility_warnings=route.feasibility_warnings,
+                execution_contract_summary=route.execution_contract_summary,
+            )
+            rebuilt = self._run_quality_gated_build(
+                request=rebuild_request,
+                blueprint=blueprint,
+                route=rebuild_route,
+                exploration_memory=memory,
+                available_blueprints=blueprints,
+            )
+            rebuilt.reused_artifact = updated_artifact
+            return rebuilt
 
         if route.action == TASK_ROUTE_MISSING_INPUTS:
             return ExpertTaskResult(
@@ -133,7 +307,7 @@ class ExpertTaskExecutorService:
                 run_error=route.reason,
             )
 
-        blueprint = next((item for item in blueprints if item.blueprint_id == route.blueprint_id), None)
+        blueprint = self._find_blueprint(route.blueprint_id, blueprints)
         if blueprint is None:
             return ExpertTaskResult(
                 route=route,
@@ -142,30 +316,261 @@ class ExpertTaskExecutorService:
                 run_error=f"Blueprint {route.blueprint_id} not found.",
             )
 
-        build = self._build_from_blueprint(request=request, blueprint=blueprint, route=route)
-        result = build["result"]
+        return self._run_quality_gated_build(
+            request=request,
+            blueprint=blueprint,
+            route=route,
+            exploration_memory=memory,
+            available_blueprints=blueprints,
+        )
+
+    def _run_quality_gated_build(
+        self,
+        *,
+        request: ExpertTaskRequest,
+        blueprint: CapabilityBlueprint,
+        route: TaskRouteDecision,
+        exploration_memory,
+        available_blueprints: list[CapabilityBlueprint],
+    ) -> ExpertTaskResult:
+        current_request = replace(request, publish_workflow=False)
+        current_blueprint = blueprint
+        current_route = route
+        build = self._build_from_blueprint(
+            request=current_request,
+            blueprint=current_blueprint,
+            route=current_route,
+        )
+        guard_error = build.get("guard_error")
+        if guard_error:
+            return ExpertTaskResult(
+                route=current_route,
+                workflow_result=build["result"],
+                exploration_memory=exploration_memory,
+                run_status="failed",
+                run_outputs=build["result"].run_outputs,
+                run_error=guard_error,
+                quality_gate_passed=False,
+                feasibility_profile=current_route.feasibility_profile,
+            )
+        evaluation = self._evaluator.evaluate(
+            request=current_request,
+            route=current_route,
+            blueprint=current_blueprint,
+            workflow_result=build["result"],
+            evaluation_mode="build",
+        )
+        tuning_attempts: list[WorkflowTuningAttempt] = []
+
+        while (
+            request.auto_tune
+            and not evaluation.passed
+            and len(tuning_attempts) < max(0, request.max_tuning_rounds)
+            and self._should_continue_tuning(request=current_request, evaluation=evaluation)
+        ):
+            plan = self._tuner.plan_next_attempt(
+                request=current_request,
+                blueprint=current_blueprint,
+                evaluation=evaluation,
+                prior_attempts=tuning_attempts,
+                route=current_route,
+                workflow_result=build["result"],
+                available_blueprints=available_blueprints,
+            )
+            if plan is None:
+                break
+            self._record_event(
+                event_type="expert.tuning.planned",
+                payload={
+                    "app_name": current_request.app_name,
+                    "current_blueprint_id": current_blueprint.blueprint_id,
+                    "strategy": plan.strategy,
+                    "target_blueprint_id": plan.target_blueprint_id,
+                    "planner_source": plan.planner_source,
+                    "confidence": plan.confidence,
+                },
+            )
+            next_blueprint = current_blueprint
+            next_route = current_route
+            if plan.target_blueprint_id and plan.target_blueprint_id != current_blueprint.blueprint_id:
+                candidate = self._find_blueprint(plan.target_blueprint_id, available_blueprints)
+                if candidate is None:
+                    tuning_attempts.append(
+                        WorkflowTuningAttempt(
+                            round_index=len(tuning_attempts) + 1,
+                            strategy=plan.strategy,
+                            reason=plan.reason,
+                            request_overrides=plan.request_overrides,
+                            target_blueprint_id=plan.target_blueprint_id,
+                            planner_source=plan.planner_source,
+                            run_status="failed",
+                            run_error=f"Requested tuning blueprint {plan.target_blueprint_id} was not found.",
+                            evaluation=evaluation,
+                        )
+                    )
+                    return ExpertTaskResult(
+                        route=current_route,
+                        workflow_result=build["result"],
+                        exploration_memory=exploration_memory,
+                        run_status="failed",
+                        run_outputs=build["result"].run_outputs,
+                        run_error=f"Requested tuning blueprint {plan.target_blueprint_id} was not found.",
+                        evaluation=evaluation,
+                        quality_gate_passed=False,
+                        tuning_attempts=tuning_attempts,
+                        feasibility_profile=current_route.feasibility_profile,
+                    )
+                next_blueprint = candidate
+                next_route = replace(
+                    current_route,
+                    blueprint_id=candidate.blueprint_id,
+                    required_capabilities=candidate.required_capabilities,
+                    recommended_model_profile=current_request.model_profile.strip()
+                    or current_route.recommended_model_profile,
+                )
+            current_request = replace(current_request, **plan.request_overrides)
+            current_blueprint = next_blueprint
+            current_route = next_route
+            build = self._build_from_blueprint(
+                request=current_request,
+                blueprint=current_blueprint,
+                route=current_route,
+            )
+            guard_error = build.get("guard_error")
+            if guard_error:
+                tuning_attempts.append(
+                    WorkflowTuningAttempt(
+                        round_index=len(tuning_attempts) + 1,
+                        strategy=plan.strategy,
+                        reason=plan.reason,
+                        request_overrides=plan.request_overrides,
+                        target_blueprint_id=plan.target_blueprint_id,
+                        planner_source=plan.planner_source,
+                        run_status=build["result"].run_status,
+                        run_error=guard_error,
+                        evaluation=evaluation,
+                    )
+                )
+                return ExpertTaskResult(
+                    route=current_route,
+                    workflow_result=build["result"],
+                    exploration_memory=exploration_memory,
+                    run_status="failed",
+                    run_outputs=build["result"].run_outputs,
+                    run_error=guard_error,
+                    evaluation=evaluation,
+                    quality_gate_passed=False,
+                    tuning_attempts=tuning_attempts,
+                    feasibility_profile=current_route.feasibility_profile,
+                )
+            evaluation = self._evaluator.evaluate(
+                request=current_request,
+                route=current_route,
+                blueprint=current_blueprint,
+                workflow_result=build["result"],
+                evaluation_mode="build",
+            )
+            tuning_attempts.append(
+                WorkflowTuningAttempt(
+                    round_index=len(tuning_attempts) + 1,
+                    strategy=plan.strategy,
+                    reason=plan.reason,
+                    request_overrides=plan.request_overrides,
+                    target_blueprint_id=plan.target_blueprint_id,
+                    planner_source=plan.planner_source,
+                    run_status=build["result"].run_status,
+                    run_error=build["result"].run_error,
+                    evaluation=evaluation,
+                )
+            )
+
+        if not evaluation.passed and request.publish_requires_quality_gate:
+            self._record_event(
+                event_type="expert.build.rejected",
+                payload={
+                    "app_name": current_request.app_name,
+                    "blueprint_id": current_blueprint.blueprint_id,
+                    "run_status": build["result"].run_status,
+                    "quality_score": evaluation.score,
+                    "quality_passed": evaluation.passed,
+                },
+            )
+            return ExpertTaskResult(
+                route=current_route,
+                workflow_result=build["result"],
+                exploration_memory=exploration_memory,
+                run_status="failed",
+                run_outputs=build["result"].run_outputs,
+                run_error=self._quality_gate_error(evaluation, build["result"].run_error),
+                evaluation=evaluation,
+                quality_gate_passed=False,
+                tuning_attempts=tuning_attempts,
+                feasibility_profile=current_route.feasibility_profile,
+            )
+
+        if request.publish_workflow:
+            publish_error = self._publish_results(
+                primary_result=build["result"],
+                extra_results=build.get("extra_results") or [],
+                blueprint=current_blueprint,
+            )
+            if publish_error:
+                return ExpertTaskResult(
+                    route=current_route,
+                    workflow_result=build["result"],
+                    exploration_memory=exploration_memory,
+                    run_status="failed",
+                    run_outputs=build["result"].run_outputs,
+                    run_error=publish_error,
+                    evaluation=evaluation,
+                    quality_gate_passed=evaluation.passed,
+                    tuning_attempts=tuning_attempts,
+                    feasibility_profile=current_route.feasibility_profile,
+                )
+
         registered = None
-        if result.run_status == "succeeded":
+        if build["result"].run_status == "succeeded":
             registered = self._register_artifacts(
-                request=request,
-                blueprint=blueprint,
-                primary_result=result,
+                request=current_request,
+                route=current_route,
+                blueprint=current_blueprint,
+                primary_result=build["result"],
                 extra_results=build.get("extra_results") or [],
                 bound_dataset_ids=build.get("bound_dataset_ids") or [],
                 bound_tool_ids=build.get("bound_tool_ids") or [],
                 external_service_urls=build.get("external_service_urls") or [],
-                recommended_model_profile=route.recommended_model_profile,
+                recommended_model_profile=current_request.model_profile.strip()
+                or current_route.recommended_model_profile,
+                evaluation=evaluation,
+                feasibility_profile=current_route.feasibility_profile,
             )
 
-        return ExpertTaskResult(
-            route=route,
-            workflow_result=result,
-            exploration_memory=memory,
+        result = ExpertTaskResult(
+            route=current_route,
+            workflow_result=build["result"],
+            exploration_memory=exploration_memory,
             registered_artifact=registered,
-            run_status=result.run_status,
-            run_outputs=result.run_outputs,
-            run_error=result.run_error,
+            run_status=build["result"].run_status if evaluation.passed else "failed",
+            run_outputs=build["result"].run_outputs,
+            run_error=build["result"].run_error if evaluation.passed else self._quality_gate_error(evaluation, build["result"].run_error),
+            evaluation=evaluation,
+            quality_gate_passed=evaluation.passed,
+            tuning_attempts=tuning_attempts,
+            feasibility_profile=current_route.feasibility_profile,
         )
+        self._record_event(
+            event_type="expert.build.completed",
+            payload={
+                "app_name": current_request.app_name,
+                "blueprint_id": current_blueprint.blueprint_id,
+                "run_status": result.run_status,
+                "quality_score": evaluation.score,
+                "quality_passed": evaluation.passed,
+                "tuning_attempt_count": len(tuning_attempts),
+                "registered_artifact_id": None if registered is None else registered.record_id,
+            },
+        )
+        return result
 
     def _build_from_blueprint(
         self,
@@ -175,6 +580,34 @@ class ExpertTaskExecutorService:
         route: TaskRouteDecision,
     ) -> dict[str, Any]:
         validation_query = request.validation_query.strip() or blueprint.default_validation_query or request.task.strip()
+        feasibility_profile = route.feasibility_profile or self._feasibility_profiler.profile(
+            request=request,
+            exploration_memory=None,
+        )
+        blockers = self._strategy_guard.build_blockers(
+            blueprint=blueprint,
+            profile=feasibility_profile,
+        )
+        model_profile = self._strategy_guard.resolve_model_profile(
+            requested_profile=request.model_profile.strip() or route.recommended_model_profile,
+            feasibility_profile=feasibility_profile,
+            build_strategy=blueprint.build_strategy,
+            blueprint_id=blueprint.blueprint_id,
+        )
+
+        if blockers:
+            error = "Infeasible workflow strategy: " + " ".join(blockers)
+            return {
+                "result": WorkflowSpecResult(
+                    app_id="",
+                    app_name=request.app_name,
+                    mode="workflow",
+                    draft_hash="",
+                    run_status="failed",
+                    run_error=error,
+                ),
+                "guard_error": error,
+            }
 
         if blueprint.build_strategy == "minimal":
             result = self._minimal_workflow.build_and_validate(
@@ -182,8 +615,12 @@ class ExpertTaskExecutorService:
                     app_name=request.app_name,
                     validation_query=validation_query,
                     description=request.description,
-                    model_profile=route.recommended_model_profile,
+                    system_prompt=request.minimal_system_prompt_override or DEFAULT_MINIMAL_SYSTEM_PROMPT,
+                    user_prompt_template=request.minimal_user_prompt_template_override or "{{#start.query#}}",
+                    model_profile=model_profile,
                     publish=request.publish_workflow,
+                    task_profile=feasibility_profile,
+                    build_strategy="minimal",
                 )
             )
             return {"result": self._to_spec_result(result)}
@@ -195,6 +632,12 @@ class ExpertTaskExecutorService:
                 service_url_template=request.service_url_template or "",
                 description=request.description,
                 publish=request.publish_workflow,
+                model_profile=model_profile,
+                synthesize_response=request.synthesize_http_response,
+                preferred_language=request.preferred_language,
+                response_sections=request.response_sections,
+                quality_prompt_suffix=request.quality_prompt_suffix,
+                task_profile=feasibility_profile,
             )
             return {
                 "result": result,
@@ -214,23 +657,54 @@ class ExpertTaskExecutorService:
                 tool_parameters=request.tool_parameters,
                 description=request.description,
                 publish=request.publish_workflow,
+                model_profile=model_profile,
+                synthesize_response=request.synthesize_tool_response,
+                preferred_language=request.preferred_language,
+                response_sections=request.response_sections,
+                quality_prompt_suffix=request.quality_prompt_suffix,
+                task_profile=feasibility_profile,
             )
             bound_tool = []
             if request.provider_id and request.tool_name:
                 bound_tool.append(f"{request.provider_id}::{request.tool_name}")
             return {"result": result, "bound_tool_ids": bound_tool}
 
+        if blueprint.build_strategy == "long-text-analysis":
+            if self._long_text_workflow is None:
+                raise RuntimeError("Long-text workflow service is not configured.")
+            normalized_document_text = (request.document_text or "").strip()
+            if not normalized_document_text:
+                raise RuntimeError("Long-text analysis requires document_text after file normalization.")
+            result = self._long_text_workflow.build_and_validate(
+                app_name=request.app_name,
+                validation_inputs={
+                    "document_text": normalized_document_text,
+                    "analysis_goal": validation_query,
+                },
+                description=request.description,
+                publish=request.publish_workflow,
+                model_profile=model_profile,
+                preferred_language=request.preferred_language,
+                response_sections=request.response_sections,
+                task_profile=feasibility_profile,
+            )
+            return {"result": result}
+
         if blueprint.build_strategy in {"knowledge-native", "knowledge-api"}:
             workflow_mode = "native" if blueprint.build_strategy == "knowledge-native" else "api-retrieval"
+            retrieval_model = request.knowledge_retrieval_model or None
             if request.dataset_id:
                 result = self._knowledge_validation.build_existing_dataset_workflow(
                     app_name=request.app_name,
                     validation_query=validation_query,
                     dataset_id=request.dataset_id,
+                    retrieval_model=retrieval_model,
                     description=request.description,
                     publish_workflow=request.publish_workflow,
                     workflow_mode=workflow_mode,
-                    model_profile=route.recommended_model_profile,
+                    model_profile=model_profile,
+                    answer_prompt_suffix=request.quality_prompt_suffix,
+                    task_profile=feasibility_profile,
                 )
                 return {"result": result, "bound_dataset_ids": [request.dataset_id]}
 
@@ -241,22 +715,30 @@ class ExpertTaskExecutorService:
                 description=request.description,
                 publish_workflow=request.publish_workflow,
                 workflow_mode=workflow_mode,
-                model_profile=route.recommended_model_profile,
+                model_profile=model_profile,
+                retrieval_model_override=retrieval_model,
+                answer_prompt_suffix=request.quality_prompt_suffix,
+                task_profile=feasibility_profile,
             )
             if sample_result.workflow_result is None:
                 raise RuntimeError("Knowledge workflow creation did not return a workflow result.")
             return {"result": sample_result.workflow_result, "bound_dataset_ids": [sample_result.dataset_id]}
 
         if blueprint.build_strategy == "complex":
+            retrieval_model = request.knowledge_retrieval_model or None
             if request.dataset_id:
                 result = self._complex_workflow.build_existing_dataset_workflow(
                     app_name=request.app_name,
                     validation_query=validation_query,
                     dataset_id=request.dataset_id,
+                    retrieval_model=retrieval_model,
                     description=request.description,
                     publish_workflow=request.publish_workflow,
                     external_service_url=request.external_service_url,
-                    model_profile=route.recommended_model_profile,
+                    model_profile=model_profile,
+                    response_sections=request.response_sections,
+                    quality_prompt_suffix=request.quality_prompt_suffix,
+                    task_profile=feasibility_profile,
                 )
                 return {
                     "result": result,
@@ -272,7 +754,11 @@ class ExpertTaskExecutorService:
                 description=request.description,
                 publish_workflow=request.publish_workflow,
                 external_service_url=request.external_service_url,
-                model_profile=route.recommended_model_profile,
+                model_profile=model_profile,
+                retrieval_model_override=retrieval_model,
+                response_sections=request.response_sections,
+                quality_prompt_suffix=request.quality_prompt_suffix,
+                task_profile=feasibility_profile,
             )
             return {
                 "result": sample_result.workflow_result,
@@ -321,10 +807,30 @@ class ExpertTaskExecutorService:
 
         raise RuntimeError(f"Unsupported blueprint strategy: {blueprint.build_strategy}")
 
+    def _publish_results(
+        self,
+        *,
+        primary_result: WorkflowSpecResult,
+        extra_results: list[WorkflowSpecResult],
+        blueprint: CapabilityBlueprint,
+    ) -> str | None:
+        for result in [primary_result, *extra_results]:
+            if not result.app_id or result.published:
+                continue
+            probe, _ = self._publisher.publish(
+                result=result,
+                marked_name="v1",
+                marked_comment=f"published after expert quality gate via {blueprint.blueprint_id}",
+            )
+            if probe.status.value == "error":
+                return f"Quality gate passed but publish failed for app {result.app_name}: {probe.detail}"
+        return None
+
     def _register_artifacts(
         self,
         *,
         request: ExpertTaskRequest,
+        route: TaskRouteDecision,
         blueprint: CapabilityBlueprint,
         primary_result: WorkflowSpecResult,
         extra_results: list[WorkflowSpecResult],
@@ -332,6 +838,8 @@ class ExpertTaskExecutorService:
         bound_tool_ids: list[str],
         external_service_urls: list[str],
         recommended_model_profile: str,
+        evaluation: ExpertQualityEvaluation,
+        feasibility_profile,
     ) -> WorkflowArtifactRecord | None:
         results = [primary_result, *extra_results]
         registered: WorkflowArtifactRecord | None = None
@@ -361,12 +869,192 @@ class ExpertTaskExecutorService:
                 last_run_status=result.run_status,
                 last_run_source=result.run_source,
                 last_run_outputs_preview=self._preview_outputs(result.run_outputs),
+                last_quality_score=evaluation.score,
+                last_quality_gate_passed=evaluation.passed,
+                last_quality_summary=evaluation.summary,
+                last_quality_checked_at=now,
+                preferred_language=request.preferred_language,
                 recommended_model_profile=recommended_model_profile,
+                planning_source=route.planning_source,
+                planning_summary=route.planning_summary,
+                intent_tags=route.intent_tags,
+                strategy_hints=route.strategy_hints,
+                feasibility_signature="" if feasibility_profile is None else feasibility_profile.strategy_signature,
+                feasibility_tags=[] if feasibility_profile is None else feasibility_profile.critical_tags(),
+                execution_contract_summary=route.execution_contract_summary,
+                input_contract=self._input_contract_for_blueprint(blueprint=blueprint),
             )
+            record = self._artifact_governor.apply(record)
             self._state.upsert_workflow_artifact(record)
             if registered is None:
                 registered = record
         return registered
+
+    def _update_artifact_outcome(
+        self,
+        *,
+        artifact: WorkflowArtifactRecord,
+        workflow_result: WorkflowSpecResult,
+        evaluation: ExpertQualityEvaluation,
+        increment_reuse: bool,
+    ) -> WorkflowArtifactRecord:
+        updated = WorkflowArtifactRecord.from_mapping(artifact.to_mapping())
+        updated.last_run_status = workflow_result.run_status
+        updated.last_run_source = workflow_result.run_source
+        updated.last_run_outputs_preview = self._preview_outputs(workflow_result.run_outputs)
+        updated.last_quality_score = evaluation.score
+        updated.last_quality_gate_passed = evaluation.passed
+        updated.last_quality_summary = evaluation.summary
+        updated.last_quality_checked_at = datetime.now(UTC).isoformat()
+        updated = self._artifact_governor.apply(updated)
+        self._state.upsert_workflow_artifact(updated)
+        if increment_reuse:
+            return self._state.increment_reuse(updated.record_id) or updated
+        return updated
+
+    def _record_event(self, *, event_type: str, payload: dict[str, Any]) -> None:
+        if self._observability is None:
+            return
+        self._observability.try_record_event(event_type=event_type, payload=payload)
+
+    @staticmethod
+    def _reuse_inputs(
+        *,
+        request: ExpertTaskRequest,
+        artifact: WorkflowArtifactRecord,
+        validation_query: str,
+    ) -> dict[str, object]:
+        accepted_inputs = set(artifact.input_contract.accepted_inputs)
+        if "document_text" in accepted_inputs:
+            return {
+                "document_text": (request.document_text or "").strip(),
+                "analysis_goal": validation_query,
+            }
+        if accepted_inputs:
+            inputs: dict[str, object] = {}
+            if "query" in accepted_inputs:
+                inputs["query"] = validation_query
+            if "analysis_goal" in accepted_inputs:
+                inputs["analysis_goal"] = validation_query
+            return inputs or {"query": validation_query}
+        return {"query": validation_query}
+
+    @staticmethod
+    def _input_contract_for_blueprint(*, blueprint: CapabilityBlueprint) -> WorkflowInputContract:
+        if blueprint.build_strategy == "long-text-analysis":
+            return WorkflowInputContract(
+                accepted_inputs=["document_text", "analysis_goal"],
+                accepts_runtime_files=False,
+                supported_file_kinds=[
+                    FILE_KIND_TEXT,
+                    FILE_KIND_CODE,
+                    FILE_KIND_DOCUMENT,
+                    FILE_KIND_SPREADSHEET,
+                ],
+                runtime_file_mode=RUNTIME_FILE_MODE_NORMALIZE_TO_TEXT,
+                reusable_with_new_file_inputs=True,
+                notes=["Normalized document text can be reused across new uploaded files."],
+            )
+        if blueprint.build_strategy in {"knowledge-native", "knowledge-api", "complex", "advanced-suite"}:
+            return WorkflowInputContract(
+                accepted_inputs=["query"],
+                accepts_runtime_files=False,
+                supported_file_kinds=[FILE_KIND_DOCUMENT],
+                runtime_file_mode=RUNTIME_FILE_MODE_DATASET_BOUND,
+                reusable_with_new_file_inputs=False,
+                notes=["This workflow is bound to a specific dataset or uploaded knowledge source."],
+            )
+        return WorkflowInputContract(
+            accepted_inputs=["query"],
+            accepts_runtime_files=False,
+            supported_file_kinds=[],
+            runtime_file_mode=RUNTIME_FILE_MODE_NONE,
+            reusable_with_new_file_inputs=True,
+        )
+
+    @staticmethod
+    def _find_blueprint(blueprint_id: str, blueprints: list[CapabilityBlueprint]) -> CapabilityBlueprint | None:
+        return next((item for item in blueprints if item.blueprint_id == blueprint_id), None)
+
+    @staticmethod
+    def _hydrate_rebuild_request(
+        *,
+        request: ExpertTaskRequest,
+        artifact: WorkflowArtifactRecord,
+    ) -> ExpertTaskRequest:
+        dataset_id = request.dataset_id or next(iter(artifact.bound_dataset_ids), None)
+        service_url_template = request.service_url_template or next(iter(artifact.external_service_urls), None)
+
+        provider_id = request.provider_id
+        tool_name = request.tool_name
+        if artifact.bound_tool_ids and (not provider_id or not tool_name):
+            provider_hint, tool_hint = ExpertTaskExecutorService._parse_bound_tool_id(artifact.bound_tool_ids[0])
+            provider_id = provider_id or provider_hint
+            tool_name = tool_name or tool_hint
+
+        return replace(
+            request,
+            prefer_reuse=False,
+            dataset_id=dataset_id,
+            service_url_template=service_url_template,
+            provider_id=provider_id,
+            tool_name=tool_name,
+        )
+
+    @staticmethod
+    def _missing_blueprint_inputs(
+        *,
+        blueprint: CapabilityBlueprint,
+        request: ExpertTaskRequest,
+    ) -> list[str]:
+        missing: list[str] = []
+        for item in blueprint.required_inputs:
+            if item == "knowledge_source":
+                if not (request.sample_path or request.dataset_id):
+                    missing.append(item)
+            elif item == "document_source":
+                if not request.document_text:
+                    missing.append(item)
+            elif item == "service_url_template":
+                if not request.service_url_template:
+                    missing.append(item)
+            elif item == "tool_definition":
+                required = (request.provider_id, request.provider_type, request.provider_name, request.tool_name)
+                if not all(required):
+                    missing.append(item)
+            else:
+                missing.append(item)
+        return missing
+
+    @staticmethod
+    def _parse_bound_tool_id(value: str) -> tuple[str | None, str | None]:
+        provider_id, _, tool_name = value.partition("::")
+        normalized_provider = provider_id.strip() or None
+        normalized_tool = tool_name.strip() or None
+        return normalized_provider, normalized_tool
+
+    @staticmethod
+    def _quality_gate_error(evaluation: ExpertQualityEvaluation, existing_error: str | None) -> str:
+        root_cause = (
+            None
+            if evaluation.failure_attribution is None
+            else evaluation.failure_attribution.root_cause_summary.strip() or None
+        )
+        details = [f"Quality gate failed: {evaluation.summary}"]
+        if root_cause:
+            details.append(f"Root cause: {root_cause}")
+        if existing_error:
+            details.append(existing_error)
+        return " | ".join(details)
+
+    @staticmethod
+    def _should_continue_tuning(*, request: ExpertTaskRequest, evaluation: ExpertQualityEvaluation) -> bool:
+        review = evaluation.openclaw_review
+        if review is None or not review.used or review.error is None:
+            return True
+        if evaluation.score < request.quality_threshold:
+            return True
+        return any(not signal.passed for signal in evaluation.signals)
 
     @staticmethod
     def _combine_suite_result(suite) -> WorkflowSpecResult:

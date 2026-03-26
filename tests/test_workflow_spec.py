@@ -9,6 +9,10 @@ from openclaw_dify_expert_agent.domain.workflow_spec import WorkflowSpec
 
 
 class FakeDifyClient:
+    def __init__(self) -> None:
+        self.draft_inputs: dict[str, object] | None = None
+        self.draft_files: list[dict[str, object]] | None = None
+
     def login(self) -> ProbeResult:
         return ProbeResult(name="login", status=ProbeStatus.OK, detail="ok")
 
@@ -43,9 +47,11 @@ class FakeDifyClient:
         self,
         *,
         app_id: str,
-        inputs: dict[str, str],
+        inputs: dict[str, object],
         files: list[dict[str, object]] | None = None,
     ) -> tuple[ProbeResult, list[dict[str, object]]]:
+        self.draft_inputs = inputs
+        self.draft_files = files
         return (
             ProbeResult(name="run", status=ProbeStatus.OK, detail="ok"),
             [
@@ -124,6 +130,24 @@ class DraftFailureFallbackClient(FakeDifyClient):
         )
 
 
+class DraftRetryClient(FakeDifyClient):
+    def __init__(self) -> None:
+        super().__init__()
+        self.run_calls = 0
+
+    def run_draft_workflow(
+        self,
+        *,
+        app_id: str,
+        inputs: dict[str, object],
+        files: list[dict[str, object]] | None = None,
+    ) -> tuple[ProbeResult, list[dict[str, object]]]:
+        self.run_calls += 1
+        if self.run_calls == 1:
+            return ProbeResult(name="run", status=ProbeStatus.ERROR, detail="connection timeout"), []
+        return super().run_draft_workflow(app_id=app_id, inputs=inputs, files=files)
+
+
 def test_workflow_spec_from_mapping_requires_core_fields() -> None:
     spec = WorkflowSpec.from_mapping(
         {
@@ -138,8 +162,23 @@ def test_workflow_spec_from_mapping_requires_core_fields() -> None:
     assert spec.mode == "workflow"
 
 
+def test_workflow_spec_from_mapping_accepts_validation_inputs_without_query() -> None:
+    spec = WorkflowSpec.from_mapping(
+        {
+            "app_name": "Spec Workflow",
+            "validation_inputs": {"document_text": "hello", "analysis_goal": "summarize"},
+            "graph": {"nodes": [], "edges": [], "viewport": {"x": 0, "y": 0, "zoom": 1}},
+            "features": {"retriever_resource": {"enabled": False}},
+        }
+    )
+
+    assert spec.validation_query == ""
+    assert spec.resolved_validation_inputs()["document_text"] == "hello"
+
+
 def test_workflow_spec_service_builds_and_runs() -> None:
-    service = WorkflowSpecService(FakeDifyClient())
+    client = FakeDifyClient()
+    service = WorkflowSpecService(client)
     spec = WorkflowSpec.from_mapping(
         {
             "app_name": "Spec Workflow",
@@ -155,6 +194,44 @@ def test_workflow_spec_service_builds_and_runs() -> None:
     assert result.run_status == "succeeded"
     assert result.published is True
     assert result.draft_hash == "draft-hash-2"
+    assert client.draft_inputs == {"query": "Say hello."}
+
+
+def test_workflow_spec_service_uses_structured_validation_inputs() -> None:
+    client = FakeDifyClient()
+    service = WorkflowSpecService(client)
+    spec = WorkflowSpec.from_mapping(
+        {
+            "app_name": "Long Text Workflow",
+            "validation_inputs": {"document_text": "full text", "analysis_goal": "summarize"},
+            "graph": {"nodes": [], "edges": [], "viewport": {"x": 0, "y": 0, "zoom": 1}},
+            "features": {"retriever_resource": {"enabled": False}},
+        }
+    )
+
+    result = service.build_and_validate(spec)
+
+    assert result.run_status == "succeeded"
+    assert client.draft_inputs == {"document_text": "full text", "analysis_goal": "summarize"}
+
+
+def test_workflow_spec_service_passes_validation_files() -> None:
+    client = FakeDifyClient()
+    service = WorkflowSpecService(client)
+    spec = WorkflowSpec.from_mapping(
+        {
+            "app_name": "File Workflow",
+            "validation_query": "unused",
+            "validation_files": [{"type": "document", "transfer_method": "remote_url", "url": "https://example.com/a.pdf"}],
+            "graph": {"nodes": [], "edges": [], "viewport": {"x": 0, "y": 0, "zoom": 1}},
+            "features": {"retriever_resource": {"enabled": False}},
+        }
+    )
+
+    result = service.build_and_validate(spec)
+
+    assert result.run_status == "succeeded"
+    assert client.draft_files == [{"type": "document", "transfer_method": "remote_url", "url": "https://example.com/a.pdf"}]
 
 
 def test_workflow_spec_service_can_fallback_to_published_validation() -> None:
@@ -179,6 +256,24 @@ def test_workflow_spec_service_can_fallback_to_published_validation() -> None:
     assert client.deleted_api_key_id == "key-1"
     assert client.published_user is not None
     assert str(UUID(client.published_user)) == client.published_user
+
+
+def test_workflow_spec_service_retries_transient_draft_failure() -> None:
+    client = DraftRetryClient()
+    service = WorkflowSpecService(client)
+    spec = WorkflowSpec.from_mapping(
+        {
+            "app_name": "Retry Workflow",
+            "validation_query": "Say hello.",
+            "graph": {"nodes": [], "edges": [], "viewport": {"x": 0, "y": 0, "zoom": 1}},
+            "features": {"retriever_resource": {"enabled": False}},
+        }
+    )
+
+    result = service.build_and_validate(spec)
+
+    assert result.run_status == "succeeded"
+    assert client.run_calls == 2
 
 
 def test_workflow_spec_normalizes_non_uuid_validation_user() -> None:

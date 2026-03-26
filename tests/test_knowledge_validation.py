@@ -162,6 +162,8 @@ def test_knowledge_validation_creates_dataset_hit_tests_and_builds_workflow(tmp_
     retrieval_node = next(node for node in client.synced_graph["nodes"] if node.get("id") == "knowledge_retrieval_1")
     prompt_text = llm_node["data"]["prompt_template"][0]["text"]
     assert "简体中文" in prompt_text
+    assert "根据知识库[文档名称, segment_id: xxx]检索到的信息" in prompt_text
+    assert "segment_id" in prompt_text
     assert rewrite_node["data"]["type"] == "llm"
     assert llm_node["data"]["title"] == "知识回答"
     assert retrieval_node["data"]["query_variable_selector"] == ["rewrite_query_1", "text"]
@@ -192,6 +194,26 @@ def test_knowledge_validation_can_build_api_retrieval_workflow(tmp_path: Path) -
     http_node = next(node for node in client.synced_graph["nodes"] if node.get("id") == "http_1")
     prompt_text = llm_node["data"]["prompt_template"][0]["text"]
     assert "简体中文" in prompt_text
+    assert "根据知识库[文档名称, segment_id: xxx]检索到的信息" in prompt_text
     assert rewrite_node["data"]["type"] == "llm"
     assert "{{#rewrite_query_1.text#}}" in http_node["data"]["body"]["data"][0]["value"]
     assert llm_node["data"]["title"] == "知识回答"
+
+
+def test_knowledge_validation_merges_default_contract_with_custom_suffix(tmp_path: Path) -> None:
+    sample_path = tmp_path / "sample.txt"
+    sample_path.write_text("Project codename: OCDE", encoding="utf-8")
+    client = FakeDifyClient()
+
+    KnowledgeValidationService(client).create_sample_dataset_and_validate(
+        sample_path=sample_path,
+        validation_query="What is the project codename?",
+        app_name="Knowledge Workflow",
+        answer_prompt_suffix="额外要求：如果来源字段缺失，要明确写出缺失原因。",
+    )
+
+    assert client.synced_graph is not None
+    llm_node = next(node for node in client.synced_graph["nodes"] if node.get("id") == "llm_1")
+    prompt_text = llm_node["data"]["prompt_template"][0]["text"]
+    assert "根据知识库[文档名称, segment_id: xxx]检索到的信息" in prompt_text
+    assert "额外要求：如果来源字段缺失，要明确写出缺失原因。" in prompt_text

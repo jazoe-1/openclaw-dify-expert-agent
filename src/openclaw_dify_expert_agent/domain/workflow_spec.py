@@ -15,6 +15,8 @@ class WorkflowSpec:
     validation_query: str
     graph: dict[str, Any]
     features: dict[str, Any]
+    validation_inputs: dict[str, Any] = field(default_factory=dict)
+    validation_files: list[dict[str, Any]] = field(default_factory=list)
     description: str = ""
     mode: str = "workflow"
     publish: bool = False
@@ -27,6 +29,7 @@ class WorkflowSpec:
 
     def __post_init__(self) -> None:
         self.app_name = self.app_name.strip()
+        self.validation_query = self.validation_query.strip()
         self.mode = self.mode.strip() or "workflow"
         self.description = self.description.strip()
         self.marked_name = self.marked_name.strip() or "v1"
@@ -35,6 +38,26 @@ class WorkflowSpec:
             self.published_validation_user,
             purpose="published-validation",
         )
+        self.validation_inputs = {
+            str(key): value
+            for key, value in self.validation_inputs.items()
+            if str(key).strip()
+        }
+        self.validation_files = [
+            dict(item)
+            for item in self.validation_files
+            if isinstance(item, dict)
+        ]
+        if not self.validation_query and not self.validation_inputs:
+            raise ValueError("spec.validation_query or spec.validation_inputs is required.")
+
+    def resolved_validation_inputs(self) -> dict[str, Any]:
+        if self.validation_inputs:
+            return dict(self.validation_inputs)
+        return {"query": self.validation_query}
+
+    def resolved_validation_files(self) -> list[dict[str, Any]]:
+        return [dict(item) for item in self.validation_files]
 
     @classmethod
     def from_mapping(cls, payload: dict[str, Any]) -> WorkflowSpec:
@@ -42,9 +65,17 @@ class WorkflowSpec:
         if not isinstance(app_name, str) or not app_name.strip():
             raise ValueError("spec.app_name is required.")
 
-        validation_query = payload.get("validation_query")
-        if not isinstance(validation_query, str) or not validation_query.strip():
-            raise ValueError("spec.validation_query is required.")
+        validation_query = payload.get("validation_query", "")
+        validation_inputs = payload.get("validation_inputs") or {}
+        validation_files = payload.get("validation_files") or []
+        if validation_query is not None and not isinstance(validation_query, str):
+            raise ValueError("spec.validation_query must be a string.")
+        if not isinstance(validation_inputs, dict):
+            raise ValueError("spec.validation_inputs must be a JSON object.")
+        if not isinstance(validation_files, list):
+            raise ValueError("spec.validation_files must be a list.")
+        if (not isinstance(validation_query, str) or not validation_query.strip()) and not validation_inputs:
+            raise ValueError("spec.validation_query or spec.validation_inputs is required.")
 
         graph = payload.get("graph")
         if not isinstance(graph, dict):
@@ -91,7 +122,9 @@ class WorkflowSpec:
 
         return cls(
             app_name=app_name.strip(),
-            validation_query=validation_query,
+            validation_query=validation_query.strip() if isinstance(validation_query, str) else "",
+            validation_inputs=validation_inputs,
+            validation_files=validation_files,
             graph=graph,
             features=features,
             description=description,

@@ -1,0 +1,99 @@
+from openclaw_dify_expert_agent.application.services.task_feasibility_profiler import (
+    TaskFeasibilityProfilerService,
+)
+from openclaw_dify_expert_agent.domain.expert import ExpertTaskRequest, ExplorationMemory
+from openclaw_dify_expert_agent.domain.feasibility import TaskContractInference
+
+
+def test_profiler_marks_long_dataset_task_as_chunking_and_retrieval() -> None:
+    profile = TaskFeasibilityProfilerService().profile(
+        request=ExpertTaskRequest(
+            task="请分析几十万token的企业长文档，并基于知识库给出证据和结论。",
+            app_name="route",
+            dataset_id="dataset-1",
+        ),
+        exploration_memory=ExplorationMemory(
+            generated_at="now",
+            dify_base_url="http://localhost",
+            datasets=[{"id": "dataset-1"}],
+        ),
+    )
+
+    assert profile.requires_retrieval is True
+    assert profile.requires_chunking is True
+    assert profile.small_model_direct_answer_allowed is False
+    assert "knowledge-api" in profile.recommended_build_strategies
+    assert "minimal" in profile.forbidden_build_strategies
+
+
+def test_profiler_detects_verification_extraction_and_actuation_constraints() -> None:
+    profile = TaskFeasibilityProfilerService().profile(
+        request=ExpertTaskRequest(
+            task=(
+                "Verify a batch of records, extract fields into JSON, and call an API "
+                "to update status with evidence."
+            ),
+            app_name="route",
+            service_url_template="https://example.com/{{query}}",
+        ),
+        exploration_memory=None,
+    )
+
+    assert profile.objective_type == "actuation"
+    assert profile.requires_verification is True
+    assert profile.requires_structured_output is True
+    assert profile.requires_side_effect_execution is True
+    assert profile.pure_llm_path_allowed is False
+
+
+def test_profiler_applies_openclaw_contract_conservatively() -> None:
+    service = TaskFeasibilityProfilerService()
+    heuristic = service.profile(
+        request=ExpertTaskRequest(
+            task="Write a short greeting for the user.",
+            app_name="route",
+        ),
+        exploration_memory=None,
+    )
+
+    merged = service.apply_contract(
+        profile=heuristic,
+        contract=TaskContractInference(
+            summary="Need evidence-backed validation instead of a direct answer.",
+            objective_type="verification",
+            risk_level="high",
+            requires_grounding=True,
+            requires_verification=True,
+            pure_llm_path_allowed=False,
+            small_model_direct_answer_allowed=False,
+            safe_direct_model_profile="balanced_text",
+            recommended_build_strategies=["knowledge-api", "complex"],
+            forbidden_build_strategies=["minimal"],
+            confidence=0.82,
+        ),
+    )
+
+    assert merged.objective_type == "verification"
+    assert merged.risk_level == "high"
+    assert merged.requires_grounding is True
+    assert merged.requires_verification is True
+    assert merged.pure_llm_path_allowed is False
+    assert merged.small_model_direct_answer_allowed is False
+    assert merged.safe_direct_model_profile == "balanced_text"
+    assert "knowledge-api" in merged.recommended_build_strategies
+    assert "minimal" in merged.forbidden_build_strategies
+    assert any("OpenClaw contract summary" in item for item in merged.reasoning)
+
+
+def test_profiler_marks_uploaded_document_as_attached_without_forcing_retrieval() -> None:
+    profile = TaskFeasibilityProfilerService().profile(
+        request=ExpertTaskRequest(
+            task="请分析上传文档并给出风险和后续动作。",
+            app_name="route",
+            document_text="项目进入切换窗口，库存映射完成92%，但财务脚本联调尚未完成。",
+        ),
+        exploration_memory=None,
+    )
+
+    assert profile.knowledge_source_attached is True
+    assert profile.requires_retrieval is False

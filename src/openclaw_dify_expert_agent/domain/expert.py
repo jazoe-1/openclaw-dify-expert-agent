@@ -3,6 +3,9 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Any
 
+from openclaw_dify_expert_agent.domain.feasibility import TaskFeasibilityProfile
+from openclaw_dify_expert_agent.domain.quality import ExpertQualityEvaluation, WorkflowTuningAttempt
+from openclaw_dify_expert_agent.domain.runtime_inputs import RuntimeFileReference, WorkflowInputContract
 from openclaw_dify_expert_agent.domain.workflow_spec import WorkflowSpecResult
 
 
@@ -14,6 +17,81 @@ TASK_ROUTE_NO_MATCH = "no_match"
 MODEL_PROFILE_DEFAULT = "default"
 MODEL_PROFILE_SMALL_TEXT = "small_text"
 MODEL_PROFILE_BALANCED_TEXT = "balanced_text"
+
+ROUTE_PLANNING_HEURISTIC = "heuristic"
+ROUTE_PLANNING_OPENCLAW = "openclaw"
+ROUTE_PLANNING_HYBRID = "hybrid"
+
+
+@dataclass(slots=True)
+class ExplorationStrategyPlan:
+    summary: str = ""
+    task_type: str = ""
+    objective_type: str = ""
+    preferred_blueprint_id: str | None = None
+    preferred_build_strategy: str | None = None
+    should_reuse_existing: bool = True
+    required_inputs: list[str] = field(default_factory=list)
+    required_capabilities: list[str] = field(default_factory=list)
+    intent_tags: list[str] = field(default_factory=list)
+    strategy_hints: list[str] = field(default_factory=list)
+    risks: list[str] = field(default_factory=list)
+    recommended_model_profile: str | None = None
+    confidence: float = 0.0
+
+    @classmethod
+    def from_mapping(cls, payload: dict[str, Any]) -> ExplorationStrategyPlan:
+        preferred_blueprint_id = payload.get("preferred_blueprint_id")
+        preferred_build_strategy = payload.get("preferred_build_strategy")
+        recommended_model_profile = payload.get("recommended_model_profile")
+        confidence = payload.get("confidence", 0.0)
+        try:
+            normalized_confidence = float(confidence)
+        except (TypeError, ValueError):
+            normalized_confidence = 0.0
+        return cls(
+            summary=str(payload.get("summary") or "").strip(),
+            task_type=str(payload.get("task_type") or "").strip(),
+            objective_type=str(payload.get("objective_type") or "").strip(),
+            preferred_blueprint_id=(
+                str(preferred_blueprint_id).strip() if preferred_blueprint_id is not None else None
+            )
+            or None,
+            preferred_build_strategy=(
+                str(preferred_build_strategy).strip() if preferred_build_strategy is not None else None
+            )
+            or None,
+            should_reuse_existing=bool(payload.get("should_reuse_existing", True)),
+            required_inputs=[str(item).strip() for item in payload.get("required_inputs") or [] if str(item).strip()],
+            required_capabilities=[
+                str(item).strip() for item in payload.get("required_capabilities") or [] if str(item).strip()
+            ],
+            intent_tags=[str(item).strip() for item in payload.get("intent_tags") or [] if str(item).strip()],
+            strategy_hints=[str(item).strip() for item in payload.get("strategy_hints") or [] if str(item).strip()],
+            risks=[str(item).strip() for item in payload.get("risks") or [] if str(item).strip()],
+            recommended_model_profile=(
+                str(recommended_model_profile).strip() if recommended_model_profile is not None else None
+            )
+            or None,
+            confidence=max(0.0, min(1.0, normalized_confidence)),
+        )
+
+    def to_mapping(self) -> dict[str, Any]:
+        return {
+            "summary": self.summary,
+            "task_type": self.task_type,
+            "objective_type": self.objective_type,
+            "preferred_blueprint_id": self.preferred_blueprint_id,
+            "preferred_build_strategy": self.preferred_build_strategy,
+            "should_reuse_existing": self.should_reuse_existing,
+            "required_inputs": self.required_inputs,
+            "required_capabilities": self.required_capabilities,
+            "intent_tags": self.intent_tags,
+            "strategy_hints": self.strategy_hints,
+            "risks": self.risks,
+            "recommended_model_profile": self.recommended_model_profile,
+            "confidence": self.confidence,
+        }
 
 
 @dataclass(slots=True)
@@ -93,9 +171,25 @@ class WorkflowArtifactRecord:
     last_run_status: str | None = None
     last_run_source: str | None = None
     last_run_outputs_preview: str = ""
+    last_quality_score: float | None = None
+    last_quality_gate_passed: bool | None = None
+    last_quality_summary: str = ""
+    last_quality_checked_at: str = ""
     preferred_language: str = "zh-CN"
     recommended_model_profile: str = MODEL_PROFILE_SMALL_TEXT
     reuse_count: int = 0
+    planning_source: str = ROUTE_PLANNING_HEURISTIC
+    planning_summary: str = ""
+    intent_tags: list[str] = field(default_factory=list)
+    strategy_hints: list[str] = field(default_factory=list)
+    feasibility_signature: str = ""
+    feasibility_tags: list[str] = field(default_factory=list)
+    execution_contract_summary: str = ""
+    lifecycle_status: str = "active"
+    lifecycle_reason: str = ""
+    lifecycle_checked_at: str = ""
+    lifecycle_tags: list[str] = field(default_factory=list)
+    input_contract: WorkflowInputContract = field(default_factory=WorkflowInputContract)
 
     @classmethod
     def from_mapping(cls, payload: dict[str, Any]) -> WorkflowArtifactRecord:
@@ -125,12 +219,39 @@ class WorkflowArtifactRecord:
             last_run_status=(str(payload["last_run_status"]).strip() if payload.get("last_run_status") else None),
             last_run_source=(str(payload["last_run_source"]).strip() if payload.get("last_run_source") else None),
             last_run_outputs_preview=str(payload.get("last_run_outputs_preview") or "").strip(),
+            last_quality_score=(
+                float(payload["last_quality_score"]) if payload.get("last_quality_score") is not None else None
+            ),
+            last_quality_gate_passed=(
+                bool(payload["last_quality_gate_passed"]) if payload.get("last_quality_gate_passed") is not None else None
+            ),
+            last_quality_summary=str(payload.get("last_quality_summary") or "").strip(),
+            last_quality_checked_at=str(payload.get("last_quality_checked_at") or "").strip(),
             preferred_language=str(payload.get("preferred_language") or "zh-CN").strip() or "zh-CN",
             recommended_model_profile=(
                 str(payload.get("recommended_model_profile") or MODEL_PROFILE_SMALL_TEXT).strip()
                 or MODEL_PROFILE_SMALL_TEXT
             ),
             reuse_count=int(payload.get("reuse_count") or 0),
+            planning_source=(
+                str(payload.get("planning_source") or ROUTE_PLANNING_HEURISTIC).strip()
+                or ROUTE_PLANNING_HEURISTIC
+            ),
+            planning_summary=str(payload.get("planning_summary") or "").strip(),
+            intent_tags=[str(item).strip() for item in payload.get("intent_tags") or [] if str(item).strip()],
+            strategy_hints=[str(item).strip() for item in payload.get("strategy_hints") or [] if str(item).strip()],
+            feasibility_signature=str(payload.get("feasibility_signature") or "").strip(),
+            feasibility_tags=[
+                str(item).strip() for item in payload.get("feasibility_tags") or [] if str(item).strip()
+            ],
+            execution_contract_summary=str(payload.get("execution_contract_summary") or "").strip(),
+            lifecycle_status=str(payload.get("lifecycle_status") or "active").strip() or "active",
+            lifecycle_reason=str(payload.get("lifecycle_reason") or "").strip(),
+            lifecycle_checked_at=str(payload.get("lifecycle_checked_at") or "").strip(),
+            lifecycle_tags=[
+                str(item).strip() for item in payload.get("lifecycle_tags") or [] if str(item).strip()
+            ],
+            input_contract=WorkflowInputContract.from_mapping(payload.get("input_contract")),
         )
 
     def to_mapping(self) -> dict[str, Any]:
@@ -156,9 +277,25 @@ class WorkflowArtifactRecord:
             "last_run_status": self.last_run_status,
             "last_run_source": self.last_run_source,
             "last_run_outputs_preview": self.last_run_outputs_preview,
+            "last_quality_score": self.last_quality_score,
+            "last_quality_gate_passed": self.last_quality_gate_passed,
+            "last_quality_summary": self.last_quality_summary,
+            "last_quality_checked_at": self.last_quality_checked_at,
             "preferred_language": self.preferred_language,
             "recommended_model_profile": self.recommended_model_profile,
             "reuse_count": self.reuse_count,
+            "planning_source": self.planning_source,
+            "planning_summary": self.planning_summary,
+            "intent_tags": self.intent_tags,
+            "strategy_hints": self.strategy_hints,
+            "feasibility_signature": self.feasibility_signature,
+            "feasibility_tags": self.feasibility_tags,
+            "execution_contract_summary": self.execution_contract_summary,
+            "lifecycle_status": self.lifecycle_status,
+            "lifecycle_reason": self.lifecycle_reason,
+            "lifecycle_checked_at": self.lifecycle_checked_at,
+            "lifecycle_tags": self.lifecycle_tags,
+            "input_contract": self.input_contract.to_mapping(),
         }
 
 
@@ -173,6 +310,7 @@ class ExplorationMemory:
     block_catalog_source: str = "fallback_catalog"
     block_snapshot_index_path: str | None = None
     probe_summaries: list[dict[str, Any]] = field(default_factory=list)
+    capability_surface: dict[str, Any] = field(default_factory=dict)
 
     @classmethod
     def from_mapping(cls, payload: dict[str, Any]) -> ExplorationMemory:
@@ -189,6 +327,7 @@ class ExplorationMemory:
                 str(payload["block_snapshot_index_path"]).strip() if payload.get("block_snapshot_index_path") else None
             ),
             probe_summaries=list(payload.get("probe_summaries") or []),
+            capability_surface=dict(payload.get("capability_surface") or {}),
         )
 
     def to_mapping(self) -> dict[str, Any]:
@@ -202,6 +341,7 @@ class ExplorationMemory:
             "block_catalog_source": self.block_catalog_source,
             "block_snapshot_index_path": self.block_snapshot_index_path,
             "probe_summaries": self.probe_summaries,
+            "capability_surface": self.capability_surface,
         }
 
 
@@ -215,6 +355,14 @@ class TaskRouteDecision:
     required_capabilities: list[str] = field(default_factory=list)
     recommended_model_profile: str = MODEL_PROFILE_SMALL_TEXT
     confidence: float = 0.0
+    planning_source: str = ROUTE_PLANNING_HEURISTIC
+    planning_summary: str = ""
+    intent_tags: list[str] = field(default_factory=list)
+    strategy_hints: list[str] = field(default_factory=list)
+    feasibility_profile: TaskFeasibilityProfile | None = None
+    feasibility_summary: str = ""
+    feasibility_warnings: list[str] = field(default_factory=list)
+    execution_contract_summary: str = ""
 
 
 @dataclass(slots=True)
@@ -225,6 +373,8 @@ class ExpertTaskRequest:
     description: str = ""
     sample_path: str | None = None
     dataset_id: str | None = None
+    document_text: str | None = None
+    runtime_files: list[RuntimeFileReference] = field(default_factory=list)
     workflow_mode: str = "native"
     external_service_url: str = "https://postman-echo.com/get"
     service_url_template: str | None = None
@@ -240,6 +390,26 @@ class ExpertTaskRequest:
     force_refresh_memory: bool = False
     reference_app_id: str | None = None
     model_profile: str = MODEL_PROFILE_SMALL_TEXT
+    preferred_language: str = "zh-CN"
+    response_sections: list[str] = field(default_factory=list)
+    quality_prompt_suffix: str = ""
+    knowledge_retrieval_model: dict[str, Any] = field(default_factory=dict)
+    synthesize_http_response: bool = True
+    synthesize_tool_response: bool = True
+    minimal_system_prompt_override: str | None = None
+    minimal_user_prompt_template_override: str | None = None
+    quality_threshold: float = 0.72
+    max_tuning_rounds: int = 3
+    auto_tune: bool = True
+    enable_openclaw_evaluation: bool = True
+    enable_openclaw_tuning: bool = True
+    publish_requires_quality_gate: bool = True
+
+    def has_document_source(self) -> bool:
+        return bool((self.document_text or "").strip() or self.runtime_files)
+
+    def runtime_file_kinds(self) -> list[str]:
+        return [item.file_kind or "" for item in self.runtime_files if item.file_kind]
 
 
 @dataclass(slots=True)
@@ -252,3 +422,7 @@ class ExpertTaskResult:
     run_status: str | None = None
     run_outputs: dict[str, Any] = field(default_factory=dict)
     run_error: str | None = None
+    evaluation: ExpertQualityEvaluation | None = None
+    quality_gate_passed: bool = False
+    tuning_attempts: list[WorkflowTuningAttempt] = field(default_factory=list)
+    feasibility_profile: TaskFeasibilityProfile | None = None

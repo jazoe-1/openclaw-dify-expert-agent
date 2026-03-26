@@ -11,6 +11,7 @@ import time
 from datetime import UTC, datetime
 from pathlib import Path
 from urllib.parse import urlparse
+from uuid import uuid4
 
 import httpx
 
@@ -19,6 +20,13 @@ from openclaw_dify_expert_agent.infrastructure.config.settings import Settings
 
 
 class OpenClawClient:
+    SPECIALIZED_AGENT_SKILL_FILTERS: dict[str, list[str]] = {
+        "route-planner": ["dify-workflow-builder"],
+        "task-contract": [],
+        "tuning-advisor": [],
+        "quality-review": [],
+    }
+
     def __init__(self, settings: Settings) -> None:
         self._settings = settings
 
@@ -115,6 +123,7 @@ class OpenClawClient:
         target.parent.mkdir(parents=True, exist_ok=True)
         shutil.copytree(source, target, dirs_exist_ok=True)
         self._write_install_manifest(target)
+        self._ensure_specialized_agents_registered()
 
         return ProbeResult(
             name="openclaw.skill_install",
@@ -186,6 +195,147 @@ class OpenClawClient:
             ),
         )
 
+    def run_agent_json(
+        self,
+        *,
+        message: str,
+        agent_id: str = "main",
+        thinking: str | None = "low",
+        timeout_seconds: int = 90,
+        use_local: bool = False,
+        isolated_session: bool = True,
+        session_scope: str | None = None,
+    ) -> tuple[ProbeResult, dict[str, object] | None]:
+        self._ensure_specialized_agents_registered(agent_id)
+        launch = self._build_agent_launch(
+            agent_id=agent_id,
+            message=message,
+            thinking=thinking,
+            timeout_seconds=timeout_seconds,
+            use_local=use_local,
+            isolated_session=isolated_session,
+            session_scope=session_scope,
+        )
+        if launch is None:
+            return (
+                ProbeResult(
+                    name="openclaw.agent",
+                    status=ProbeStatus.ERROR,
+                    detail=(
+                        "No usable OpenClaw agent command was found. "
+                        "Set OPENCLAW_REPO_PATH or OPENCLAW_CLI_COMMAND."
+                    ),
+                ),
+                None,
+            )
+
+        env = os.environ.copy()
+        env.setdefault("OPENCLAW_SKIP_CHANNELS", "1")
+        env.setdefault("CLAWDBOT_SKIP_CHANNELS", "1")
+        env["OPENCLAW_CONFIG_PATH"] = str(self._settings.openclaw_config_path)
+        env["OPENCLAW_STATE_DIR"] = str(self._settings.openclaw_state_dir)
+
+        try:
+            completed = subprocess.run(
+                launch["command"],
+                cwd=launch["cwd"],
+                env=env,
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                timeout=max(10, timeout_seconds + 15),
+                check=False,
+            )
+        except subprocess.TimeoutExpired:
+            return (
+                ProbeResult(
+                    name="openclaw.agent",
+                    status=ProbeStatus.ERROR,
+                    detail=f"OpenClaw agent call timed out after {timeout_seconds} seconds.",
+                ),
+                None,
+            )
+        except OSError as exc:
+            return (
+                ProbeResult(
+                    name="openclaw.agent",
+                    status=ProbeStatus.ERROR,
+                    detail=f"Failed to launch OpenClaw agent command: {exc}",
+                ),
+                None,
+            )
+
+        stdout = completed.stdout.strip()
+        stderr = completed.stderr.strip()
+        combined_detail = stderr or stdout
+        if completed.returncode != 0:
+            if agent_id != "main" and self._should_fallback_to_main_agent(combined_detail):
+                return self.run_agent_json(
+                    message=message,
+                    agent_id="main",
+                    thinking=thinking,
+                    timeout_seconds=timeout_seconds,
+                    use_local=use_local,
+                    isolated_session=isolated_session,
+                    session_scope=session_scope,
+                )
+            return (
+                ProbeResult(
+                    name="openclaw.agent",
+                    status=ProbeStatus.ERROR,
+                    detail=combined_detail or f"OpenClaw agent command exited with code {completed.returncode}.",
+                    metadata={"returncode": completed.returncode},
+                ),
+                None,
+            )
+
+        if not stdout:
+            return (
+                ProbeResult(
+                    name="openclaw.agent",
+                    status=ProbeStatus.ERROR,
+                    detail="OpenClaw agent command returned no stdout.",
+                ),
+                None,
+            )
+
+        try:
+            payload = json.loads(stdout)
+        except json.JSONDecodeError as exc:
+            return (
+                ProbeResult(
+                    name="openclaw.agent",
+                    status=ProbeStatus.ERROR,
+                    detail=f"OpenClaw agent JSON parse failed: {exc}",
+                ),
+                None,
+            )
+
+        if not isinstance(payload, dict):
+            return (
+                ProbeResult(
+                    name="openclaw.agent",
+                    status=ProbeStatus.ERROR,
+                    detail="OpenClaw agent command did not return a JSON object.",
+                ),
+                None,
+            )
+
+        return (
+            ProbeResult(
+                name="openclaw.agent",
+                status=ProbeStatus.OK,
+                detail=f"OpenClaw agent completed with status {payload.get('status') or 'unknown'}.",
+            ),
+            payload,
+        )
+
+    @staticmethod
+    def _should_fallback_to_main_agent(detail: str) -> bool:
+        lowered = (detail or "").lower()
+        return "unknown agent id" in lowered
+
     def _build_gateway_launch(self) -> dict[str, object] | None:
         port = str(urlparse(self._settings.openclaw_gateway_url).port or 18789)
 
@@ -213,6 +363,124 @@ class OpenClawClient:
             return None
         return {"command": [*command, "gateway", "--port", port], "cwd": None}
 
+    def _build_agent_launch(
+        self,
+        *,
+        agent_id: str,
+        message: str,
+        thinking: str | None,
+        timeout_seconds: int,
+        use_local: bool,
+        isolated_session: bool,
+        session_scope: str | None,
+    ) -> dict[str, object] | None:
+        command, cwd = self._resolve_command_launch()
+        if command is None:
+            return None
+
+        agent_command = [*command, "agent", "--agent", agent_id, "--message", message, "--json"]
+        if isolated_session:
+            agent_command.extend(["--session-id", self._build_isolated_session_id(agent_id, session_scope)])
+        if thinking:
+            agent_command.extend(["--thinking", thinking])
+        if timeout_seconds > 0:
+            agent_command.extend(["--timeout", str(timeout_seconds)])
+        if use_local:
+            agent_command.append("--local")
+        return {"command": agent_command, "cwd": cwd}
+
+    @staticmethod
+    def _build_isolated_session_id(agent_id: str, session_scope: str | None) -> str:
+        raw_scope = (session_scope or agent_id or "main").strip().lower()
+        normalized_scope = "".join(ch if ch.isalnum() else "-" for ch in raw_scope).strip("-") or "main"
+        return f"ocde-{normalized_scope}-{uuid4().hex[:12]}"
+
+    def _ensure_specialized_agents_registered(self, agent_id: str | None = None) -> None:
+        targets = (
+            {agent_id}
+            if agent_id and agent_id in self.SPECIALIZED_AGENT_SKILL_FILTERS
+            else set(self.SPECIALIZED_AGENT_SKILL_FILTERS)
+        )
+        if not targets:
+            return
+
+        config_path = self._settings.openclaw_config_path
+        try:
+            raw = config_path.read_text(encoding="utf-8") if config_path.exists() else "{}"
+            payload = json.loads(raw)
+        except (OSError, json.JSONDecodeError):
+            return
+        if not isinstance(payload, dict):
+            return
+
+        agents = payload.get("agents")
+        if not isinstance(agents, dict):
+            agents = {}
+            payload["agents"] = agents
+
+        entries = agents.get("list")
+        if not isinstance(entries, list):
+            entries = []
+            agents["list"] = entries
+
+        changed = False
+        main_entry = self._find_agent_entry(entries, "main")
+        if main_entry is None:
+            entries.insert(
+                0,
+                {
+                    "id": "main",
+                    "default": True,
+                    "workspace": str(self._settings.openclaw_workspace_path),
+                },
+            )
+            changed = True
+        elif not any(isinstance(item, dict) and item.get("default") is True for item in entries):
+            main_entry["default"] = True
+            changed = True
+
+        for target in sorted(targets):
+            skill_filter = list(self.SPECIALIZED_AGENT_SKILL_FILTERS[target])
+            entry = self._find_agent_entry(entries, target)
+            desired_workspace = str(self._settings.openclaw_state_dir / f"workspace-{target}")
+            if entry is None:
+                entries.append(
+                    {
+                        "id": target,
+                        "workspace": desired_workspace,
+                        "skills": skill_filter,
+                    }
+                )
+                changed = True
+                continue
+
+            if entry.get("workspace") != desired_workspace:
+                entry["workspace"] = desired_workspace
+                changed = True
+            if entry.get("skills") != skill_filter:
+                entry["skills"] = skill_filter
+                changed = True
+
+        if not changed:
+            return
+
+        try:
+            config_path.parent.mkdir(parents=True, exist_ok=True)
+            config_path.write_text(json.dumps(payload, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+        except OSError:
+            return
+
+    @staticmethod
+    def _find_agent_entry(entries: list[object], agent_id: str) -> dict[str, object] | None:
+        normalized = (agent_id or "").strip().lower()
+        for entry in entries:
+            if not isinstance(entry, dict):
+                continue
+            current = str(entry.get("id") or "").strip().lower()
+            if current == normalized:
+                return entry
+        return None
+
     def _resolve_cli_command(self) -> list[str] | None:
         if self._settings.openclaw_cli_command:
             command = self._split_command(self._settings.openclaw_cli_command)
@@ -224,6 +492,22 @@ class OpenClawClient:
         if discovered:
             return [discovered]
         return None
+
+    def _resolve_command_launch(self) -> tuple[list[str] | None, Path | None]:
+        if self._settings.openclaw_cli_command:
+            command = self._split_command(self._settings.openclaw_cli_command)
+            if self._command_exists(command):
+                return command, None
+            return None, None
+
+        repo = self._settings.openclaw_repo_path
+        if self._repo_runtime_ready(repo):
+            return [self._settings.openclaw_node_binary, "openclaw.mjs"], repo
+
+        command = self._resolve_cli_command()
+        if command is None:
+            return None, None
+        return command, None
 
     def _gateway_http_probe_url(self) -> str:
         parsed = urlparse(self._settings.openclaw_gateway_url)

@@ -33,6 +33,14 @@ class ExpertStateService:
                 record.created_at = item.created_at or record.created_at
                 if record.reuse_count <= 0:
                     record.reuse_count = item.reuse_count
+                if record.last_quality_score is None:
+                    record.last_quality_score = item.last_quality_score
+                if record.last_quality_gate_passed is None:
+                    record.last_quality_gate_passed = item.last_quality_gate_passed
+                if not record.last_quality_summary:
+                    record.last_quality_summary = item.last_quality_summary
+                if not record.last_quality_checked_at:
+                    record.last_quality_checked_at = item.last_quality_checked_at
                 items[index] = record
                 updated = True
                 break
@@ -52,6 +60,28 @@ class ExpertStateService:
                 self._store.save_workflow_artifacts(items)
                 return item
         return None
+
+    def remove_workflow_artifacts(
+        self,
+        *,
+        app_ids: list[str] | None = None,
+        name_prefixes: list[str] | None = None,
+    ) -> tuple[list[WorkflowArtifactRecord], Path]:
+        normalized_app_ids = {str(item).strip() for item in (app_ids or []) if str(item).strip()}
+        normalized_prefixes = [str(item).strip() for item in (name_prefixes or []) if str(item).strip()]
+        remaining: list[WorkflowArtifactRecord] = []
+        removed: list[WorkflowArtifactRecord] = []
+
+        for item in self._store.load_workflow_artifacts():
+            matches_app_id = item.app_id in normalized_app_ids if normalized_app_ids else False
+            matches_prefix = any(item.app_name.startswith(prefix) for prefix in normalized_prefixes)
+            if matches_app_id or matches_prefix:
+                removed.append(item)
+                continue
+            remaining.append(item)
+
+        path = self._store.save_workflow_artifacts(remaining)
+        return removed, path
 
     def export_bundle(self, target_path: Path) -> Path:
         return self._store.export_bundle(

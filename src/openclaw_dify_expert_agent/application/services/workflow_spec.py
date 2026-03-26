@@ -1,5 +1,8 @@
 from __future__ import annotations
 
+from openclaw_dify_expert_agent.application.services.runtime_self_healing import (
+    RuntimeSelfHealingService,
+)
 from openclaw_dify_expert_agent.domain.models import ProbeStatus
 from openclaw_dify_expert_agent.domain.workflow_spec import WorkflowSpec, WorkflowSpecResult
 from openclaw_dify_expert_agent.infrastructure.dify.client import DifyClient
@@ -8,6 +11,7 @@ from openclaw_dify_expert_agent.infrastructure.dify.client import DifyClient
 class WorkflowSpecService:
     def __init__(self, dify: DifyClient) -> None:
         self._dify = dify
+        self._self_healing = RuntimeSelfHealingService()
 
     def build_and_validate(self, spec: WorkflowSpec) -> WorkflowSpecResult:
         login_probe = self._dify.login()
@@ -62,7 +66,8 @@ class WorkflowSpecService:
             app_name=app_name,
             mode=mode,
             draft_hash=draft_hash,
-            validation_query=spec.validation_query,
+            validation_inputs=spec.resolved_validation_inputs(),
+            validation_files=spec.resolved_validation_files(),
         )
 
         if result.run_status != "succeeded" and spec.fallback_to_published_on_failure:
@@ -71,7 +76,8 @@ class WorkflowSpecService:
                 app_name=app_name,
                 mode=mode,
                 draft_hash=draft_hash,
-                validation_query=spec.validation_query,
+                validation_inputs=spec.resolved_validation_inputs(),
+                validation_files=spec.resolved_validation_files(),
                 marked_name=spec.marked_name,
                 marked_comment=spec.marked_comment,
                 validation_user=spec.published_validation_user,
@@ -109,12 +115,26 @@ class WorkflowSpecService:
         app_name: str,
         mode: str,
         draft_hash: str,
-        validation_query: str,
+        validation_inputs: dict[str, object],
+        validation_files: list[dict[str, object]],
     ) -> WorkflowSpecResult:
+        attempt_index = 0
         run_probe, events = self._dify.run_draft_workflow(
             app_id=app_id,
-            inputs={"query": validation_query},
+            inputs=validation_inputs,
+            files=validation_files,
         )
+        while self._self_healing.should_retry_draft_run(
+            probe=run_probe,
+            events=events,
+            attempt_index=attempt_index,
+        ):
+            attempt_index += 1
+            run_probe, events = self._dify.run_draft_workflow(
+                app_id=app_id,
+                inputs=validation_inputs,
+                files=validation_files,
+            )
 
         final_event = next(
             (item for item in reversed(events) if item.get("event") == "workflow_finished"),
@@ -142,7 +162,8 @@ class WorkflowSpecService:
         app_name: str,
         mode: str,
         draft_hash: str,
-        validation_query: str,
+        validation_inputs: dict[str, object],
+        validation_files: list[dict[str, object]],
         marked_name: str,
         marked_comment: str,
         validation_user: str,
@@ -207,11 +228,25 @@ class WorkflowSpecService:
             )
 
         try:
+            attempt_index = 0
             run_probe, payload = self._dify.run_published_workflow(
                 app_token=app_token,
-                inputs={"query": validation_query},
+                inputs=validation_inputs,
                 user=validation_user,
+                files=validation_files,
             )
+            while self._self_healing.should_retry_published_run(
+                probe=run_probe,
+                payload=payload,
+                attempt_index=attempt_index,
+            ):
+                attempt_index += 1
+                run_probe, payload = self._dify.run_published_workflow(
+                    app_token=app_token,
+                    inputs=validation_inputs,
+                    user=validation_user,
+                    files=validation_files,
+                )
         finally:
             self._dify.delete_app_api_key(app_id, api_key_id)
 

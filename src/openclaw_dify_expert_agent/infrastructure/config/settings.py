@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlparse
 
 from pydantic import SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
@@ -13,6 +14,8 @@ from openclaw_dify_expert_agent.infrastructure.config.discovery import (
 
 
 PROJECT_ROOT = resolve_project_root(Path(__file__))
+LOCAL_DIFY_HOSTS = {"127.0.0.1", "localhost", "0.0.0.0"}
+DEFAULT_DOCKER_WORKFLOW_SERVICE_API_BASE_URL = "http://api:5001"
 
 
 class Settings(BaseSettings):
@@ -40,6 +43,8 @@ class Settings(BaseSettings):
     dify_password: SecretStr | None = None
     dify_console_token: SecretStr | None = None
     dify_login_timeout_seconds: int = 15
+    dify_request_timeout_seconds: int = 60
+    dify_workflow_run_timeout_seconds: int = 180
     dify_workflow_block_catalog_path: Path | None = None
     dify_extra_workflow_block_types: str | None = None
 
@@ -134,4 +139,11 @@ class Settings(BaseSettings):
 
     @property
     def workflow_service_api_base_url(self) -> str:
-        return (self.dify_workflow_service_api_base_url or self.dify_base_url).rstrip("/")
+        if self.dify_workflow_service_api_base_url:
+            return self.dify_workflow_service_api_base_url.rstrip("/")
+
+        parsed = urlparse(self.dify_base_url)
+        if (parsed.hostname or "").strip().lower() in LOCAL_DIFY_HOSTS:
+            return DEFAULT_DOCKER_WORKFLOW_SERVICE_API_BASE_URL
+
+        return self.dify_base_url.rstrip("/")

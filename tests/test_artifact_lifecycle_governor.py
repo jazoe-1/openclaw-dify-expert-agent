@@ -1,0 +1,64 @@
+from openclaw_dify_expert_agent.application.services.artifact_lifecycle_governor import (
+    ARTIFACT_LIFECYCLE_ACTIVE,
+    ARTIFACT_LIFECYCLE_QUARANTINED,
+    ARTIFACT_LIFECYCLE_RETIRED,
+    ArtifactLifecycleGovernorService,
+)
+from openclaw_dify_expert_agent.domain.expert import WorkflowArtifactRecord
+
+
+def test_governor_allows_legacy_published_artifact_without_quality_score() -> None:
+    artifact = WorkflowArtifactRecord(
+        record_id="legacy",
+        blueprint_id="knowledge-native-zh",
+        scenario="knowledge",
+        app_id="app-1",
+        app_name="Legacy Artifact",
+        mode="workflow",
+        validation_query="query",
+        published=True,
+    )
+
+    updated = ArtifactLifecycleGovernorService().apply(artifact)
+
+    assert updated.lifecycle_status == ARTIFACT_LIFECYCLE_ACTIVE
+    assert "legacy-quality-missing" in updated.lifecycle_tags
+
+
+def test_governor_quarantines_failed_artifact() -> None:
+    artifact = WorkflowArtifactRecord(
+        record_id="bad",
+        blueprint_id="knowledge-native-zh",
+        scenario="knowledge",
+        app_id="app-1",
+        app_name="Bad Artifact",
+        mode="workflow",
+        validation_query="query",
+        published=True,
+        last_run_status="failed",
+        last_quality_gate_passed=False,
+    )
+
+    updated = ArtifactLifecycleGovernorService().apply(artifact)
+
+    assert updated.lifecycle_status == ARTIFACT_LIFECYCLE_QUARANTINED
+
+
+def test_governor_retires_stale_unused_artifact() -> None:
+    artifact = WorkflowArtifactRecord(
+        record_id="old",
+        blueprint_id="knowledge-native-zh",
+        scenario="knowledge",
+        app_id="app-1",
+        app_name="Old Artifact",
+        mode="workflow",
+        validation_query="query",
+        published=True,
+        last_quality_score=0.93,
+        last_quality_gate_passed=True,
+        updated_at="2026-01-01T00:00:00+00:00",
+    )
+
+    updated = ArtifactLifecycleGovernorService().apply(artifact)
+
+    assert updated.lifecycle_status == ARTIFACT_LIFECYCLE_RETIRED

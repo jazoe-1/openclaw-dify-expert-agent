@@ -1,23 +1,48 @@
 from __future__ import annotations
 
+from openclaw_dify_expert_agent.application.services.artifact_lifecycle_governor import (
+    ArtifactLifecycleGovernorService,
+)
+from openclaw_dify_expert_agent.application.services.dify_capability_surface import (
+    DifyCapabilitySurfaceService,
+)
+from openclaw_dify_expert_agent.application.services.strategy_guard import StrategyGuardService
+from openclaw_dify_expert_agent.application.services.openclaw_task_contract_analyzer import (
+    OpenClawTaskContractAnalyzerService,
+)
+from openclaw_dify_expert_agent.application.services.task_feasibility_profiler import (
+    TaskFeasibilityProfilerService,
+)
+from openclaw_dify_expert_agent.application.services.weak_execution_contract import (
+    WeakExecutionContractService,
+)
 from openclaw_dify_expert_agent.domain.expert import (
-    CapabilityBlueprint,
-    ExpertTaskRequest,
-    ExplorationMemory,
-    TaskRouteDecision,
-    WorkflowArtifactRecord,
+    MODEL_PROFILE_SMALL_TEXT,
+    ROUTE_PLANNING_HEURISTIC,
+    ROUTE_PLANNING_HYBRID,
+    ROUTE_PLANNING_OPENCLAW,
     TASK_ROUTE_BUILD_BLUEPRINT,
     TASK_ROUTE_MISSING_INPUTS,
     TASK_ROUTE_NO_MATCH,
     TASK_ROUTE_REUSE_PUBLISHED,
-    MODEL_PROFILE_SMALL_TEXT,
+    CapabilityBlueprint,
+    ExplorationStrategyPlan,
+    ExpertTaskRequest,
+    ExplorationMemory,
+    TaskRouteDecision,
+    WorkflowArtifactRecord,
+)
+from openclaw_dify_expert_agent.domain.models import ProbeStatus
+from openclaw_dify_expert_agent.domain.runtime_inputs import (
+    RUNTIME_FILE_MODE_DATASET_BOUND,
+    RUNTIME_FILE_MODE_NORMALIZE_TO_TEXT,
 )
 
 
 class TaskRouterService:
     CAPABILITY_KEYWORDS: dict[str, tuple[str, ...]] = {
         "knowledge-base": ("知识库", "知识", "文档", "资料", "检索", "dataset", "rag"),
-        "http-service": ("http", "api", "接口", "服务", "请求", "probe", "回显"),
+        "http-service": ("http", "api", "接口", "服务", "请求", "probe", "探测"),
         "builtin-tool": ("工具", "时间", "tool", "current time", "builtin"),
         "tool": ("工具", "tool", "mcp", "插件"),
         "iteration": ("迭代", "iteration", "遍历"),
@@ -25,6 +50,22 @@ class TaskRouterService:
         "llm-review": ("审校", "review", "检查", "校验"),
         "llm": ("回答", "生成", "问答", "assistant", "总结"),
     }
+
+    def __init__(
+        self,
+        planner=None,
+        *,
+        task_contract_analyzer: OpenClawTaskContractAnalyzerService | None = None,
+        profiler: TaskFeasibilityProfilerService | None = None,
+        guard: StrategyGuardService | None = None,
+    ) -> None:
+        self._planner = planner
+        self._task_contract_analyzer = task_contract_analyzer
+        self._profiler = profiler or TaskFeasibilityProfilerService()
+        self._guard = guard or StrategyGuardService()
+        self._capability_surface = DifyCapabilitySurfaceService()
+        self._execution_contract = WeakExecutionContractService()
+        self._artifact_governor = ArtifactLifecycleGovernorService()
 
     def route(
         self,
@@ -35,60 +76,211 @@ class TaskRouterService:
         exploration_memory: ExplorationMemory | None,
     ) -> TaskRouteDecision:
         text = self._normalized_text(request)
-        requested_profile = request.model_profile.strip() or MODEL_PROFILE_SMALL_TEXT
-        blueprint = self._best_blueprint(text=text, blueprints=blueprints, request=request, memory=exploration_memory)
+        heuristic_profile = self._profiler.profile(
+            request=request,
+            exploration_memory=exploration_memory,
+        )
+        contract_probe = None
+        contract_inference = None
+        if self._task_contract_analyzer is not None:
+            contract_probe, contract_inference = self._task_contract_analyzer.infer(
+                request=request,
+                exploration_memory=exploration_memory,
+            )
+        feasibility_profile = self._profiler.apply_contract(
+            profile=heuristic_profile,
+            contract=contract_inference,
+        )
+        if contract_probe is not None and contract_probe.status != ProbeStatus.OK:
+            warning = f"OpenClaw contract inference unavailable: {contract_probe.detail}"
+            if warning not in feasibility_profile.warnings:
+                feasibility_profile.warnings.append(warning)
+            reasoning = "Falling back to local feasibility heuristics for contract inference."
+            if reasoning not in feasibility_profile.reasoning:
+                feasibility_profile.reasoning.append(reasoning)
+        plan, planning_source = self._strategy_plan(
+            request=request,
+            blueprints=blueprints,
+            workflow_artifacts=workflow_artifacts,
+            exploration_memory=exploration_memory,
+            feasibility_profile=feasibility_profile,
+        )
+        plan = self._guard.harden_plan(
+            plan=plan,
+            profile=feasibility_profile,
+            blueprints=blueprints,
+        )
+
+        blueprint = self._best_blueprint(
+            text=text,
+            blueprints=blueprints,
+            request=request,
+            memory=exploration_memory,
+            plan=plan,
+            feasibility_profile=feasibility_profile,
+        )
         blueprint = self._apply_knowledge_mode_preference(
             blueprint=blueprint,
             blueprints=blueprints,
             workflow_mode=request.workflow_mode,
+            feasibility_profile=feasibility_profile,
         )
-        reusable = self._best_reusable_artifact(text=text, artifacts=workflow_artifacts)
+        reusable = self._best_reusable_artifact(
+            text=text,
+            request=request,
+            artifacts=workflow_artifacts,
+            blueprints=blueprints,
+            plan=plan,
+            feasibility_profile=feasibility_profile,
+        )
 
-        if request.prefer_reuse and reusable is not None and reusable.published:
-            reuse_score = self._artifact_score(text=text, artifact=reusable)
+        requested_profile = self._recommended_model_profile(
+            request=request,
+            plan=plan,
+            feasibility_profile=feasibility_profile,
+            blueprint=blueprint,
+        )
+        capability_surface = self._capability_surface.from_memory(exploration_memory)
+        execution_contract = self._execution_contract.build(
+            request=request,
+            profile=feasibility_profile,
+            capability_surface=capability_surface,
+        )
+        base_confidence = 0.0 if plan is None else plan.confidence
+        route_base = {
+            "planning_source": planning_source,
+            "planning_summary": "" if plan is None else plan.summary,
+            "intent_tags": [] if plan is None else plan.intent_tags,
+            "strategy_hints": [] if plan is None else plan.strategy_hints,
+            "feasibility_profile": feasibility_profile,
+            "feasibility_summary": feasibility_profile.summary_text(),
+            "feasibility_warnings": feasibility_profile.warnings,
+            "execution_contract_summary": execution_contract.summary,
+        }
+
+        if (
+            request.prefer_reuse
+            and reusable is not None
+            and reusable.published
+            and (plan is None or plan.should_reuse_existing)
+        ):
+            explicit_reuse_request = "复用" in text or "reuse" in text
+            reuse_score = self._artifact_score(
+                text=text,
+                request=request,
+                artifact=reusable,
+                plan=plan,
+                feasibility_profile=feasibility_profile,
+            )
             blueprint_score = 0.0 if blueprint is None else self._blueprint_score(
                 text=text,
                 blueprint=blueprint,
                 request=request,
                 memory=exploration_memory,
+                plan=plan,
+                feasibility_profile=feasibility_profile,
             )
-            if reuse_score >= blueprint_score and reuse_score > 0:
+            same_strategy = blueprint is not None and reusable.blueprint_id == blueprint.blueprint_id
+            if (
+                (explicit_reuse_request and reuse_score > 0)
+                or (same_strategy and reuse_score > 0)
+                or (reuse_score >= blueprint_score and reuse_score > 0)
+            ):
                 return TaskRouteDecision(
                     action=TASK_ROUTE_REUSE_PUBLISHED,
-                    reason=f"优先复用已发布工作流 {reusable.app_name}，匹配分数更高。",
+                    reason=f"优先复用已发布工作流 {reusable.app_name}，因为它与当前任务策略兼容且得分更高。",
                     artifact_record_id=reusable.record_id,
-                    required_capabilities=reusable.capabilities,
-                    recommended_model_profile=reusable.recommended_model_profile or requested_profile,
-                    confidence=reuse_score,
+                    required_capabilities=self._merged_capabilities(reusable.capabilities, plan),
+                    recommended_model_profile=self._guard.resolve_model_profile(
+                        requested_profile=reusable.recommended_model_profile or requested_profile,
+                        feasibility_profile=feasibility_profile,
+                        build_strategy=reusable.scenario,
+                        blueprint_id=reusable.blueprint_id,
+                    ),
+                    confidence=max(reuse_score, base_confidence),
+                    **route_base,
                 )
 
         if blueprint is None:
             return TaskRouteDecision(
                 action=TASK_ROUTE_NO_MATCH,
-                reason="没有找到足够匹配的蓝图，也没有可直接复用的已发布工作流。",
-                confidence=0.0,
+                reason="没有找到满足当前任务规模和能力约束的可复用工作流或蓝图。",
+                recommended_model_profile=requested_profile,
+                confidence=base_confidence,
+                **route_base,
             )
 
         missing_inputs = self._missing_inputs(blueprint=blueprint, request=request)
-        score = self._blueprint_score(text=text, blueprint=blueprint, request=request, memory=exploration_memory)
+        score = self._blueprint_score(
+            text=text,
+            blueprint=blueprint,
+            request=request,
+            memory=exploration_memory,
+            plan=plan,
+            feasibility_profile=feasibility_profile,
+        )
         if missing_inputs:
             return TaskRouteDecision(
                 action=TASK_ROUTE_MISSING_INPUTS,
-                reason=f"蓝图 {blueprint.title} 匹配成功，但缺少执行输入。",
+                reason=f"已匹配蓝图 {blueprint.title}，但缺少必要输入。",
                 blueprint_id=blueprint.blueprint_id,
                 missing_inputs=missing_inputs,
-                required_capabilities=blueprint.required_capabilities,
+                required_capabilities=self._merged_capabilities(blueprint.required_capabilities, plan),
                 recommended_model_profile=requested_profile,
-                confidence=score,
+                confidence=max(score, base_confidence),
+                **route_base,
             )
 
         return TaskRouteDecision(
             action=TASK_ROUTE_BUILD_BLUEPRINT,
             reason=f"选择蓝图 {blueprint.title} 进行构建或更新。",
             blueprint_id=blueprint.blueprint_id,
-            required_capabilities=blueprint.required_capabilities,
+            required_capabilities=self._merged_capabilities(blueprint.required_capabilities, plan),
             recommended_model_profile=requested_profile,
-            confidence=score,
+            confidence=max(score, base_confidence),
+            **route_base,
+        )
+
+    def _strategy_plan(
+        self,
+        *,
+        request: ExpertTaskRequest,
+        blueprints: list[CapabilityBlueprint],
+        workflow_artifacts: list[WorkflowArtifactRecord],
+        exploration_memory: ExplorationMemory | None,
+        feasibility_profile,
+    ) -> tuple[ExplorationStrategyPlan | None, str]:
+        if self._planner is None:
+            return None, ROUTE_PLANNING_HEURISTIC
+        probe, plan = self._planner.plan(
+            request=request,
+            blueprints=blueprints,
+            workflow_artifacts=workflow_artifacts,
+            exploration_memory=exploration_memory,
+            feasibility_profile=feasibility_profile,
+        )
+        if probe.status == ProbeStatus.OK and plan is not None:
+            return plan, ROUTE_PLANNING_OPENCLAW
+        return None, ROUTE_PLANNING_HYBRID
+
+    def _recommended_model_profile(
+        self,
+        *,
+        request: ExpertTaskRequest,
+        plan: ExplorationStrategyPlan | None,
+        feasibility_profile,
+        blueprint: CapabilityBlueprint | None,
+    ) -> str:
+        requested = request.model_profile.strip()
+        planned = "" if plan is None else (plan.recommended_model_profile or "").strip()
+        selected = requested or planned or MODEL_PROFILE_SMALL_TEXT
+        if planned and requested == MODEL_PROFILE_SMALL_TEXT:
+            selected = planned
+        return self._guard.resolve_model_profile(
+            requested_profile=selected,
+            feasibility_profile=feasibility_profile,
+            build_strategy=None if blueprint is None else blueprint.build_strategy,
+            blueprint_id=None if blueprint is None else blueprint.blueprint_id,
         )
 
     def _best_blueprint(
@@ -98,48 +290,118 @@ class TaskRouterService:
         blueprints: list[CapabilityBlueprint],
         request: ExpertTaskRequest,
         memory: ExplorationMemory | None,
+        plan: ExplorationStrategyPlan | None,
+        feasibility_profile,
     ) -> CapabilityBlueprint | None:
+        feasible_blueprints = [
+            item
+            for item in blueprints
+            if self._guard.is_blueprint_feasible(blueprint=item, profile=feasibility_profile)
+        ]
+        if self._prefers_document_source_route(request=request, text=text):
+            document_blueprints = [
+                item
+                for item in feasible_blueprints
+                if "document_source" in item.required_inputs
+            ]
+            if document_blueprints:
+                feasible_blueprints = document_blueprints
+        if plan is not None and plan.preferred_blueprint_id:
+            direct = next(
+                (item for item in feasible_blueprints if item.blueprint_id == plan.preferred_blueprint_id),
+                None,
+            )
+            if direct is not None:
+                return direct
+
         scored = sorted(
-            blueprints,
-            key=lambda item: self._blueprint_score(text=text, blueprint=item, request=request, memory=memory),
+            feasible_blueprints,
+            key=lambda item: self._blueprint_score(
+                text=text,
+                blueprint=item,
+                request=request,
+                memory=memory,
+                plan=plan,
+                feasibility_profile=feasibility_profile,
+            ),
             reverse=True,
         )
         if not scored:
             return None
         best = scored[0]
-        if self._blueprint_score(text=text, blueprint=best, request=request, memory=memory) <= 0:
-            return next((item for item in blueprints if item.build_strategy == "minimal"), None)
+        if self._blueprint_score(
+            text=text,
+            blueprint=best,
+            request=request,
+            memory=memory,
+            plan=plan,
+            feasibility_profile=feasibility_profile,
+        ) <= 0:
+            preferred_id = self._guard.preferred_blueprint_id(
+                blueprints=feasible_blueprints,
+                profile=feasibility_profile,
+            )
+            return next((item for item in feasible_blueprints if item.blueprint_id == preferred_id), None)
         return best
 
     def _best_reusable_artifact(
         self,
         *,
         text: str,
+        request: ExpertTaskRequest,
         artifacts: list[WorkflowArtifactRecord],
+        blueprints: list[CapabilityBlueprint],
+        plan: ExplorationStrategyPlan | None,
+        feasibility_profile,
     ) -> WorkflowArtifactRecord | None:
-        published = [item for item in artifacts if item.published]
+        published = [
+            item
+            for item in artifacts
+            if item.published
+            and item.last_quality_gate_passed is not False
+            and self._artifact_governor.reuse_allowed(self._artifact_governor.apply(item))
+            and self._artifact_accepts_request(artifact=item, request=request)
+            and self._guard.is_artifact_feasible(
+                artifact=item,
+                blueprints=blueprints,
+                profile=feasibility_profile,
+            )
+        ]
         if not published:
             return None
         ranked = sorted(
             published,
             key=lambda item: (
-                self._artifact_score(text=text, artifact=item),
+                self._artifact_score(
+                    text=text,
+                    request=request,
+                    artifact=item,
+                    plan=plan,
+                    feasibility_profile=feasibility_profile,
+                ),
                 item.created_at,
                 item.published_at or item.updated_at,
                 item.reuse_count,
             ),
             reverse=True,
         )
-        if not ranked or self._artifact_score(text=text, artifact=ranked[0]) <= 0:
+        if not ranked or self._artifact_score(
+            text=text,
+            request=request,
+            artifact=ranked[0],
+            plan=plan,
+            feasibility_profile=feasibility_profile,
+        ) <= 0:
             return None
         return ranked[0]
 
-    @staticmethod
     def _apply_knowledge_mode_preference(
+        self,
         *,
         blueprint: CapabilityBlueprint | None,
         blueprints: list[CapabilityBlueprint],
         workflow_mode: str,
+        feasibility_profile,
     ) -> CapabilityBlueprint | None:
         if blueprint is None:
             return None
@@ -154,7 +416,15 @@ class TaskRouterService:
         if blueprint.build_strategy == target_strategy:
             return blueprint
 
-        preferred = next((item for item in blueprints if item.build_strategy == target_strategy), None)
+        preferred = next(
+            (
+                item
+                for item in blueprints
+                if item.build_strategy == target_strategy
+                and self._guard.is_blueprint_feasible(blueprint=item, profile=feasibility_profile)
+            ),
+            None,
+        )
         return preferred or blueprint
 
     def _blueprint_score(
@@ -164,8 +434,19 @@ class TaskRouterService:
         blueprint: CapabilityBlueprint,
         request: ExpertTaskRequest,
         memory: ExplorationMemory | None,
+        plan: ExplorationStrategyPlan | None,
+        feasibility_profile,
     ) -> float:
-        score = 0.0
+        score = self._guard.blueprint_bonus(blueprint=blueprint, profile=feasibility_profile)
+        if plan is not None:
+            if plan.preferred_blueprint_id == blueprint.blueprint_id:
+                score += 12.0
+            if plan.preferred_build_strategy == blueprint.build_strategy:
+                score += 8.0
+            score += 2.5 * len(set(plan.required_capabilities) & set(blueprint.required_capabilities))
+            if plan.required_inputs and all(item in blueprint.required_inputs for item in plan.required_inputs):
+                score += 2.0
+
         for keyword in blueprint.route_keywords:
             if keyword.lower() in text:
                 score += 3.0
@@ -185,6 +466,18 @@ class TaskRouterService:
                 score += 4.0
             elif memory is not None and memory.datasets:
                 score += 1.0
+        if self._prefers_document_source_route(request=request, text=text):
+            if "document_source" in blueprint.required_inputs:
+                score += 8.0
+            else:
+                score -= 6.0
+        if blueprint.build_strategy == "long-text-analysis":
+            if request.document_text:
+                score += 6.0
+            elif request.runtime_files:
+                score += 2.0
+            if feasibility_profile.requires_chunking and not feasibility_profile.requires_retrieval:
+                score += 3.0
 
         if memory is not None and blueprint.required_capabilities:
             score += self._memory_capability_bonus(blueprint=blueprint, memory=memory)
@@ -192,10 +485,26 @@ class TaskRouterService:
             score -= (len(blueprint.required_capabilities) - 1) * 0.6
         return score
 
-    def _artifact_score(self, *, text: str, artifact: WorkflowArtifactRecord) -> float:
+    def _artifact_score(
+        self,
+        *,
+        text: str,
+        request: ExpertTaskRequest,
+        artifact: WorkflowArtifactRecord,
+        plan: ExplorationStrategyPlan | None,
+        feasibility_profile,
+    ) -> float:
         score = 0.0
+        if plan is not None:
+            if plan.preferred_blueprint_id and artifact.blueprint_id == plan.preferred_blueprint_id:
+                score += 10.0
+            if plan.preferred_build_strategy and artifact.scenario == plan.preferred_build_strategy:
+                score += 6.0
+            score += 2.5 * len(set(plan.required_capabilities) & set(artifact.capabilities))
+            score += 2.0 * len(set(plan.intent_tags) & set(artifact.intent_tags))
+            score += 1.5 * len(set(plan.strategy_hints) & set(artifact.strategy_hints))
         if "复用" in text or "reuse" in text:
-            score += 2.5
+            score += 6.0
         if artifact.scenario and artifact.scenario.lower() in text:
             score += 2.0
         for keyword in artifact.route_keywords:
@@ -206,8 +515,18 @@ class TaskRouterService:
                 if keyword.lower() in text:
                     score += 2.0
                     break
-        if "知识库" in text and artifact.bound_dataset_ids:
+        if artifact.bound_dataset_ids and ("知识库" in text or "knowledge" in text or "dataset" in text):
             score += 1.0
+        if request.document_text and "document_text" in artifact.input_contract.accepted_inputs:
+            score += 4.0
+        if request.runtime_files and not request.document_text and artifact.input_contract.accepts_runtime_files:
+            score += 2.5
+        if feasibility_profile.strategy_signature and artifact.feasibility_signature == feasibility_profile.strategy_signature:
+            score += 2.5
+        if artifact.last_quality_gate_passed is True:
+            score += 1.5
+        if artifact.last_quality_score is not None:
+            score += max(0.0, artifact.last_quality_score - 0.5)
         return score
 
     def _memory_capability_bonus(self, *, blueprint: CapabilityBlueprint, memory: ExplorationMemory) -> float:
@@ -236,6 +555,9 @@ class TaskRouterService:
             if item == "knowledge_source":
                 if not (request.sample_path or request.dataset_id):
                     missing.append(item)
+            elif item == "document_source":
+                if not (request.document_text or request.runtime_files):
+                    missing.append(item)
             elif item == "service_url_template":
                 if not request.service_url_template:
                     missing.append(item)
@@ -246,3 +568,61 @@ class TaskRouterService:
             else:
                 missing.append(item)
         return missing
+
+    @staticmethod
+    def _artifact_accepts_request(
+        *,
+        artifact: WorkflowArtifactRecord,
+        request: ExpertTaskRequest,
+    ) -> bool:
+        contract = artifact.input_contract
+        accepted_inputs = set(contract.accepted_inputs)
+        if request.dataset_id:
+            return request.dataset_id in artifact.bound_dataset_ids or "dataset_id" in accepted_inputs
+        if request.sample_path and not request.document_text:
+            return contract.runtime_file_mode != RUNTIME_FILE_MODE_DATASET_BOUND and contract.accepts_runtime_files
+        if request.document_text and "document_text" not in accepted_inputs:
+            return False
+        if request.runtime_files and not request.document_text and not contract.accepts_runtime_files:
+            return False
+        if request.runtime_files and request.document_text:
+            return "document_text" in accepted_inputs or contract.accepts_runtime_files
+        if request.document_text and contract.runtime_file_mode == RUNTIME_FILE_MODE_NORMALIZE_TO_TEXT:
+            return True
+        return True
+
+    @staticmethod
+    def _prefers_document_source_route(*, request: ExpertTaskRequest, text: str) -> bool:
+        if not request.document_text:
+            return False
+        if request.runtime_files:
+            return True
+        return any(
+            marker in text
+            for marker in (
+                "document",
+                "file",
+                "report",
+                "contract",
+                "文档",
+                "文件",
+                "上传",
+                "报告",
+                "合同",
+                "阅读理解",
+                "长文本",
+            )
+        )
+
+    @staticmethod
+    def _merged_capabilities(
+        blueprint_capabilities: list[str],
+        plan: ExplorationStrategyPlan | None,
+    ) -> list[str]:
+        merged = list(blueprint_capabilities)
+        if plan is None:
+            return merged
+        for item in plan.required_capabilities:
+            if item not in merged:
+                merged.append(item)
+        return merged

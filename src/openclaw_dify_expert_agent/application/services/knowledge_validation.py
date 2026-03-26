@@ -4,10 +4,18 @@ import time
 from pathlib import Path
 from typing import Any
 
+from openclaw_dify_expert_agent.application.services.knowledge_base_lifecycle import (
+    KnowledgeBaseLifecycleService,
+)
+from openclaw_dify_expert_agent.application.services.knowledge_output_contract import (
+    build_knowledge_answer_contract,
+    merge_prompt_suffix,
+)
 from openclaw_dify_expert_agent.application.services.llm_model_selection import (
     LLMModelSelectionService,
 )
 from openclaw_dify_expert_agent.domain.expert import MODEL_PROFILE_DEFAULT
+from openclaw_dify_expert_agent.domain.feasibility import TaskFeasibilityProfile
 from openclaw_dify_expert_agent.application.services.workflow_spec import WorkflowSpecService
 from openclaw_dify_expert_agent.domain.advanced_validation import (
     KnowledgeValidationResult,
@@ -26,6 +34,7 @@ from openclaw_dify_expert_agent.infrastructure.dify.graph_factory import DEFAULT
 class KnowledgeValidationService:
     def __init__(self, dify: DifyClient) -> None:
         self._dify = dify
+        self._knowledge_bases = KnowledgeBaseLifecycleService(dify)
         self._workflow_spec = WorkflowSpecService(dify)
         self._model_selection = LLMModelSelectionService(dify)
 
@@ -41,8 +50,11 @@ class KnowledgeValidationService:
         model_profile: str = MODEL_PROFILE_DEFAULT,
         model_provider: str | None = None,
         model_name: str | None = None,
+        retrieval_model_override: dict[str, Any] | None = None,
+        answer_prompt_suffix: str = "",
         indexing_timeout_seconds: int = 180,
         poll_interval_seconds: int = 3,
+        task_profile: TaskFeasibilityProfile | None = None,
     ) -> KnowledgeValidationResult:
         prepared = self.prepare_sample_dataset(
             sample_path=sample_path,
@@ -55,6 +67,8 @@ class KnowledgeValidationService:
             profile=model_profile,
             model_provider=model_provider,
             model_name=model_name,
+            feasibility_profile=task_profile,
+            build_strategy="knowledge-native" if workflow_mode == "native" else "knowledge-api",
         )
         if model_probe.status == ProbeStatus.ERROR or model is None:
             raise RuntimeError(model_probe.detail)
@@ -63,13 +77,15 @@ class KnowledgeValidationService:
             app_name=app_name,
             validation_query=validation_query,
             dataset_id=prepared.dataset_id,
-            retrieval_model=prepared.retrieval_model,
+            retrieval_model=retrieval_model_override or prepared.retrieval_model,
             description=description,
             publish_workflow=publish_workflow,
             workflow_mode=workflow_mode,
             model_profile=model_profile,
             model_provider=str(model["provider"]),
             model_name=str(model["model"]),
+            answer_prompt_suffix=answer_prompt_suffix,
+            task_profile=task_profile,
         )
 
         return KnowledgeValidationResult(
@@ -97,6 +113,8 @@ class KnowledgeValidationService:
         model_profile: str = MODEL_PROFILE_DEFAULT,
         model_provider: str | None = None,
         model_name: str | None = None,
+        answer_prompt_suffix: str = "",
+        task_profile: TaskFeasibilityProfile | None = None,
     ):
         normalized_retrieval_model = retrieval_model or self.default_retrieval_model()
         provider = (model_provider or "").strip()
@@ -106,6 +124,8 @@ class KnowledgeValidationService:
                 profile=model_profile,
                 model_provider=provider or None,
                 model_name=name or None,
+                feasibility_profile=task_profile,
+                build_strategy="knowledge-native" if workflow_mode == "native" else "knowledge-api",
             )
             if model_probe.status == ProbeStatus.ERROR or model is None:
                 raise RuntimeError(model_probe.detail)
@@ -122,17 +142,13 @@ class KnowledgeValidationService:
             description=description,
             publish_workflow=publish_workflow,
             workflow_mode=workflow_mode,
+            answer_prompt_suffix=answer_prompt_suffix,
+            task_profile=task_profile,
         )
 
     @staticmethod
     def default_retrieval_model() -> dict[str, Any]:
-        return {
-            "search_method": "keyword_search",
-            "reranking_enable": False,
-            "top_k": 3,
-            "score_threshold_enabled": False,
-            "score_threshold": 0.0,
-        }
+        return KnowledgeBaseLifecycleService.default_retrieval_model()
 
     def prepare_sample_dataset(
         self,
@@ -142,83 +158,11 @@ class KnowledgeValidationService:
         indexing_timeout_seconds: int = 180,
         poll_interval_seconds: int = 3,
     ) -> PreparedSampleDataset:
-        login_probe = self._dify.login()
-        if login_probe.status == ProbeStatus.ERROR:
-            raise RuntimeError(login_probe.detail)
-
-        upload_probe, upload_payload = self._dify.upload_dataset_file(sample_path)
-        if upload_probe.status == ProbeStatus.ERROR or upload_payload is None:
-            raise RuntimeError(upload_probe.detail)
-
-        upload_file_id = upload_payload.get("id")
-        if not isinstance(upload_file_id, str) or not upload_file_id.strip():
-            raise RuntimeError("Dataset file upload response did not include an id.")
-
-        retrieval_model = self.default_retrieval_model()
-        process_rule = {
-            "mode": "custom",
-            "rules": {
-                "pre_processing_rules": [],
-                "segmentation": {
-                    "separator": "\n\n",
-                    "max_tokens": 1024,
-                    "chunk_overlap": 50,
-                },
-            },
-        }
-
-        init_probe, init_payload = self._dify.initialize_dataset_from_upload(
-            upload_file_id=upload_file_id,
-            indexing_technique="economy",
-            process_rule=process_rule,
-            retrieval_model=retrieval_model,
-            doc_form="text_model",
-            doc_language="English",
-        )
-        if init_probe.status == ProbeStatus.ERROR or init_payload is None:
-            raise RuntimeError(init_probe.detail)
-
-        dataset = init_payload.get("dataset")
-        documents = init_payload.get("documents")
-        if not isinstance(dataset, dict):
-            raise RuntimeError("Dataset initialization response did not include dataset metadata.")
-        if not isinstance(documents, list) or not documents or not isinstance(documents[0], dict):
-            raise RuntimeError("Dataset initialization response did not include document metadata.")
-
-        dataset_id = dataset.get("id")
-        document = documents[0]
-        document_id = document.get("id")
-        if not isinstance(dataset_id, str) or not dataset_id.strip():
-            raise RuntimeError("Initialized dataset did not include a dataset id.")
-        if not isinstance(document_id, str) or not document_id.strip():
-            raise RuntimeError("Initialized dataset did not include a document id.")
-
-        indexing_status = self._wait_for_document_indexing(
-            dataset_id=dataset_id,
-            document_id=document_id,
-            timeout_seconds=indexing_timeout_seconds,
+        return self._knowledge_bases.prepare_sample_dataset(
+            sample_path=sample_path,
+            validation_query=validation_query,
+            indexing_timeout_seconds=indexing_timeout_seconds,
             poll_interval_seconds=poll_interval_seconds,
-        )
-        if indexing_status != "completed":
-            raise RuntimeError(f"Dataset document indexing did not complete successfully: {indexing_status}")
-
-        hit_probe, hit_payload = self._dify.hit_test_dataset(
-            dataset_id=dataset_id,
-            query=validation_query,
-            retrieval_model=retrieval_model,
-        )
-        if hit_probe.status == ProbeStatus.ERROR or hit_payload is None:
-            raise RuntimeError(hit_probe.detail)
-
-        return PreparedSampleDataset(
-            dataset_id=dataset_id,
-            dataset_name=str(dataset.get("name") or sample_path.stem),
-            document_id=document_id,
-            document_name=str(document.get("name") or sample_path.name),
-            indexing_status=indexing_status,
-            query=validation_query,
-            retrieval_model=retrieval_model,
-            hit_testing=hit_payload,
         )
 
     def _build_workflow_result(
@@ -233,16 +177,18 @@ class KnowledgeValidationService:
         description: str,
         publish_workflow: bool,
         workflow_mode: str,
+        answer_prompt_suffix: str,
+        task_profile: TaskFeasibilityProfile | None,
     ):
         normalized_mode = workflow_mode.strip().lower()
         if normalized_mode not in {"native", "api-retrieval"}:
             raise ValueError("workflow_mode must be 'native' or 'api-retrieval'.")
 
-        system_prompt = (
-            "你只能根据检索到的上下文回答。"
-            "请默认使用简体中文作答，优先使用自然中文表达，并尽量把英文术语翻译成中文；"
-            "如果必须保留英文术语，请同时给出中文解释。"
-            "如果上下文不足，请明确说明知识库中没有足够信息。"
+        answer_contract = build_knowledge_answer_contract(task_profile=task_profile)
+        system_prompt = answer_contract.system_prompt
+        merged_prompt_suffix = merge_prompt_suffix(
+            answer_contract.prompt_suffix,
+            answer_prompt_suffix,
         )
         if normalized_mode == "api-retrieval":
             dataset_key_probe, dataset_key = self._dify.ensure_dataset_api_key()
@@ -262,7 +208,10 @@ class KnowledgeValidationService:
                 model_name=model_name,
                 system_prompt=system_prompt,
             )
-            marked_comment = "created by ocde knowledge api workflow service"
+            marked_comment = (
+                "created by ocde knowledge api workflow service "
+                f"contract={answer_contract.version}"
+            )
             fallback_to_published = False
         else:
             graph = build_knowledge_answer_workflow_graph(
@@ -271,8 +220,18 @@ class KnowledgeValidationService:
                 model_name=model_name,
                 system_prompt=system_prompt,
             )
-            marked_comment = "created by ocde knowledge validation service"
+            marked_comment = (
+                "created by ocde knowledge validation service "
+                f"contract={answer_contract.version}"
+            )
             fallback_to_published = publish_workflow
+
+        if merged_prompt_suffix:
+            self._append_llm_system_prompt(
+                graph=graph,
+                node_id="llm_1",
+                prompt_suffix=merged_prompt_suffix,
+            )
 
         return self._workflow_spec.build_and_validate(
             WorkflowSpec(
@@ -288,31 +247,21 @@ class KnowledgeValidationService:
             )
         )
 
-    def _wait_for_document_indexing(
-        self,
-        *,
-        dataset_id: str,
-        document_id: str,
-        timeout_seconds: int,
-        poll_interval_seconds: int,
-    ) -> str:
-        deadline = time.time() + timeout_seconds
-        latest_status = "unknown"
-
-        while time.time() < deadline:
-            probe, payload = self._dify.get_document_indexing_status(
-                dataset_id=dataset_id,
-                document_id=document_id,
-            )
-            if probe.status == ProbeStatus.ERROR or payload is None:
-                raise RuntimeError(probe.detail)
-
-            status = payload.get("indexing_status")
-            if isinstance(status, str) and status.strip():
-                latest_status = status
-                if status in {"completed", "error", "paused"}:
-                    return status
-
-            time.sleep(poll_interval_seconds)
-
-        return latest_status
+    @staticmethod
+    def _append_llm_system_prompt(*, graph: dict[str, Any], node_id: str, prompt_suffix: str) -> None:
+        for node in graph.get("nodes") or []:
+            if node.get("id") != node_id:
+                continue
+            data = node.get("data")
+            if not isinstance(data, dict):
+                return
+            prompt_template = data.get("prompt_template")
+            if not isinstance(prompt_template, list):
+                return
+            for item in prompt_template:
+                if not isinstance(item, dict) or item.get("role") != "system":
+                    continue
+                current = str(item.get("text") or "").strip()
+                suffix = prompt_suffix.strip()
+                item["text"] = f"{current}\n{suffix}" if current else suffix
+                return

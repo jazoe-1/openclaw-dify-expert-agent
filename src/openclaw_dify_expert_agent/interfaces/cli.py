@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+import sys
 
 import yaml
 
@@ -14,12 +15,33 @@ from openclaw_dify_expert_agent.application.services.bootstrap import BootstrapS
 from openclaw_dify_expert_agent.application.services.advanced_node_validation import (
     AdvancedNodeValidationService,
 )
+from openclaw_dify_expert_agent.application.services.artifact_lifecycle_governor import (
+    ArtifactLifecycleGovernorService,
+)
+from openclaw_dify_expert_agent.application.services.component_library import (
+    ComponentLibraryService,
+)
+from openclaw_dify_expert_agent.application.services.execution_observability import (
+    ExecutionObservabilityService,
+)
 from openclaw_dify_expert_agent.application.services.complex_capability_workflow import (
     ComplexCapabilityWorkflowService,
+)
+from openclaw_dify_expert_agent.application.services.expert_quality_evaluator import (
+    ExpertQualityEvaluatorService,
+)
+from openclaw_dify_expert_agent.application.services.expert_e2e_validation import (
+    ExpertE2EValidationService,
+)
+from openclaw_dify_expert_agent.application.services.dify_capability_surface import (
+    DifyCapabilitySurfaceService,
 )
 from openclaw_dify_expert_agent.application.services.expert_state import ExpertStateService
 from openclaw_dify_expert_agent.application.services.expert_task_executor import (
     ExpertTaskExecutorService,
+)
+from openclaw_dify_expert_agent.application.services.expert_workflow_tuner import (
+    ExpertWorkflowTunerService,
 )
 from openclaw_dify_expert_agent.application.services.exploration_memory import (
     ExplorationMemoryService,
@@ -27,18 +49,41 @@ from openclaw_dify_expert_agent.application.services.exploration_memory import (
 from openclaw_dify_expert_agent.application.services.healthcheck import HealthcheckService
 from openclaw_dify_expert_agent.application.services.http_service_workflow import HttpServiceWorkflowService
 from openclaw_dify_expert_agent.application.services.knowledge_validation import KnowledgeValidationService
+from openclaw_dify_expert_agent.application.services.long_text_analysis_workflow import (
+    LongTextAnalysisWorkflowService,
+)
 from openclaw_dify_expert_agent.application.services.minimal_workflow import MinimalWorkflowService
+from openclaw_dify_expert_agent.application.services.openclaw_route_planner import (
+    OpenClawRoutePlannerService,
+)
+from openclaw_dify_expert_agent.application.services.openclaw_tuning_advisor import (
+    OpenClawTuningAdvisorService,
+)
+from openclaw_dify_expert_agent.application.services.openclaw_task_contract_analyzer import (
+    OpenClawTaskContractAnalyzerService,
+)
 from openclaw_dify_expert_agent.application.services.published_workflow import (
     PublishedWorkflowService,
 )
+from openclaw_dify_expert_agent.application.services.runtime_file_ingestion import (
+    RuntimeFileIngestionService,
+)
 from openclaw_dify_expert_agent.application.services.task_router import TaskRouterService
+from openclaw_dify_expert_agent.application.services.test_workflow_cleanup import WorkflowCleanupService
 from openclaw_dify_expert_agent.application.services.tool_workflow import ToolWorkflowService
+from openclaw_dify_expert_agent.application.services.workflow_fragment_catalog import (
+    WorkflowFragmentCatalogService,
+)
+from openclaw_dify_expert_agent.application.services.workflow_publication import (
+    WorkflowPublicationService,
+)
 from openclaw_dify_expert_agent.application.services.workspace_resources import WorkspaceResourceCatalogService
 from openclaw_dify_expert_agent.application.services.workflow_blocks import WorkflowBlockCatalogService
 from openclaw_dify_expert_agent.application.services.workflow_snapshots import WorkflowBlockSnapshotService
 from openclaw_dify_expert_agent.application.services.workflow_spec import WorkflowSpecService
 from openclaw_dify_expert_agent.domain.expert import ExpertTaskRequest
 from openclaw_dify_expert_agent.domain.models import ProbeResult
+from openclaw_dify_expert_agent.domain.runtime_inputs import RuntimeFileReference
 from openclaw_dify_expert_agent.domain.workflow import (
     DEFAULT_MINIMAL_SYSTEM_PROMPT,
     MinimalWorkflowRequest,
@@ -132,8 +177,41 @@ def _published_workflows(settings: Settings) -> PublishedWorkflowService:
     return PublishedWorkflowService(_dify(settings))
 
 
+def _observability(settings: Settings) -> ExecutionObservabilityService:
+    return ExecutionObservabilityService(settings.runtime_dir / "observability" / "expert-events.jsonl")
+
+
 def _task_router() -> TaskRouterService:
-    return TaskRouterService()
+    settings = _settings()
+    openclaw = _openclaw(settings)
+    return TaskRouterService(
+        planner=OpenClawRoutePlannerService(openclaw),
+        task_contract_analyzer=OpenClawTaskContractAnalyzerService(openclaw),
+    )
+
+
+def _workflow_publisher(settings: Settings) -> WorkflowPublicationService:
+    return WorkflowPublicationService(_dify(settings))
+
+
+def _expert_evaluator(settings: Settings) -> ExpertQualityEvaluatorService:
+    acceptance_rules_path = (
+        settings.project_root
+        / "skills"
+        / settings.openclaw_skill_name
+        / "references"
+        / "workflow-acceptance-rules.md"
+    )
+    return ExpertQualityEvaluatorService(
+        _openclaw(settings),
+        acceptance_rules_path=acceptance_rules_path,
+    )
+
+
+def _expert_tuner(settings: Settings) -> ExpertWorkflowTunerService:
+    return ExpertWorkflowTunerService(
+        advisor=OpenClawTuningAdvisorService(_openclaw(settings)),
+    )
 
 
 def _expert_executor(settings: Settings) -> ExpertTaskExecutorService:
@@ -143,18 +221,61 @@ def _expert_executor(settings: Settings) -> ExpertTaskExecutorService:
         blueprints=_blueprint_registry(),
         router=_task_router(),
         published_workflows=_published_workflows(settings),
+        publisher=_workflow_publisher(settings),
+        evaluator=_expert_evaluator(settings),
+        tuner=_expert_tuner(settings),
         minimal_workflow=MinimalWorkflowService(_dify(settings)),
         http_workflow=_http_service_workflow(settings),
         tool_workflow=_tool_workflow(settings),
         knowledge_validation=_knowledge_validation(settings),
         complex_workflow=_complex_workflow(settings),
         advanced_nodes=_advanced_node_validation(settings),
+        long_text_workflow=LongTextAnalysisWorkflowService(_dify(settings)),
+        runtime_file_ingestion=RuntimeFileIngestionService(),
+        observability=_observability(settings),
+    )
+
+
+def _expert_e2e_validation(settings: Settings) -> ExpertE2EValidationService:
+    return ExpertE2EValidationService(
+        healthcheck=HealthcheckService(_openclaw(settings), _dify(settings)),
+        executor=_expert_executor(settings),
+        report_dir=settings.runtime_dir / "e2e-reports",
+    )
+
+
+def _component_library(settings: Settings) -> ComponentLibraryService:
+    return ComponentLibraryService(
+        minimal_workflow=MinimalWorkflowService(_dify(settings)),
+        http_workflow=_http_service_workflow(settings),
+        long_text_workflow=LongTextAnalysisWorkflowService(_dify(settings)),
+        service_template_path=settings.project_root / "examples" / "services" / "component_hub.py",
+    )
+
+
+def _test_workflow_cleanup(settings: Settings) -> WorkflowCleanupService:
+    return WorkflowCleanupService(
+        dify=_dify(settings),
+        state=_expert_state(settings),
     )
 
 
 def _print_probe(probe: ProbeResult) -> None:
     metadata = f" | metadata={probe.metadata}" if probe.metadata else ""
     typer.echo(f"[{probe.status.value.upper()}] {probe.name}: {probe.detail}{metadata}")
+
+
+def _safe_terminal_text(text: str) -> str:
+    encoding = getattr(sys.stdout, "encoding", None) or "utf-8"
+    try:
+        text.encode(encoding)
+        return text
+    except UnicodeEncodeError:
+        return text.encode(encoding, errors="replace").decode(encoding, errors="replace")
+
+
+def _echo_json(payload: object, *, ensure_ascii: bool = False) -> None:
+    typer.echo(_safe_terminal_text(json.dumps(payload, ensure_ascii=ensure_ascii, indent=2)))
 
 
 def _load_spec_file(spec_path: Path) -> WorkflowSpec:
@@ -211,6 +332,13 @@ def _workflow_result_payload(result) -> dict[str, object]:
     }
 
 
+def _runtime_files_from_paths(paths: list[Path] | None) -> list[RuntimeFileReference]:
+    items: list[RuntimeFileReference] = []
+    for path in paths or []:
+        items.append(RuntimeFileReference(path=str(path)))
+    return items
+
+
 @app.command()
 def bootstrap(install_skill: bool = typer.Option(False, help="Install the skill into the real OpenClaw workspace.")) -> None:
     settings = _settings()
@@ -235,7 +363,7 @@ def health(as_json: bool = typer.Option(False, "--json", help="Print JSON instea
             }
             for probe in report.probes
         ]
-        typer.echo(json.dumps(payload, ensure_ascii=False, indent=2))
+        _echo_json(payload)
         raise typer.Exit(code=1 if report.has_errors else 0)
 
     for probe in report.probes:
@@ -276,7 +404,7 @@ def inspect_workspace_resources(
     }
 
     if as_json:
-        typer.echo(json.dumps(payload, ensure_ascii=True, indent=2))
+        _echo_json(payload, ensure_ascii=True)
         raise typer.Exit(code=0)
 
     for probe in catalog.probes:
@@ -311,7 +439,7 @@ def refresh_exploration_memory(
     }
 
     if as_json:
-        typer.echo(json.dumps(payload, ensure_ascii=False, indent=2))
+        _echo_json(payload)
         raise typer.Exit(code=0)
 
     typer.echo(f"path={payload['path']}")
@@ -345,7 +473,7 @@ def list_blueprints(
     ]
 
     if as_json:
-        typer.echo(json.dumps(payload, ensure_ascii=False, indent=2))
+        _echo_json(payload)
         raise typer.Exit(code=0)
 
     for item in payload:
@@ -362,7 +490,7 @@ def list_registered_workflows(
     payload = [item.to_mapping() for item in items]
 
     if as_json:
-        typer.echo(json.dumps(payload, ensure_ascii=False, indent=2))
+        _echo_json(payload)
         raise typer.Exit(code=0)
 
     for item in items:
@@ -371,6 +499,104 @@ def list_registered_workflows(
             f"reuse_count={item.reuse_count} | scenario={item.scenario}"
         )
     raise typer.Exit(code=0)
+
+
+@app.command("inspect-capability-surface")
+def inspect_capability_surface(
+    refresh: bool = typer.Option(False, help="Refresh exploration memory before inspecting the capability surface."),
+    as_json: bool = typer.Option(False, "--json", help="Print JSON instead of text."),
+) -> None:
+    settings = _settings()
+    memory_service = _exploration_memory(settings)
+    memory = memory_service.load()
+    if refresh or memory is None:
+        memory, _ = memory_service.refresh()
+    surface = DifyCapabilitySurfaceService.from_memory(memory)
+    payload = surface.to_mapping()
+
+    if as_json:
+        _echo_json(payload)
+        raise typer.Exit(code=0)
+
+    typer.echo(surface.summary or "capability surface unavailable")
+    typer.echo(f"tool_count={len(surface.tool_capabilities)}")
+    typer.echo(f"dataset_count={len(surface.datasets)}")
+    typer.echo(f"datasource_plugin_count={len(surface.datasource_plugins)}")
+    typer.echo(f"fragment_count={len(surface.workflow_fragments)}")
+    raise typer.Exit(code=0)
+
+
+@app.command("list-workflow-fragments")
+def list_workflow_fragments(
+    as_json: bool = typer.Option(False, "--json", help="Print JSON instead of text."),
+) -> None:
+    items = WorkflowFragmentCatalogService().list_fragments()
+    payload = [item.to_mapping() for item in items]
+
+    if as_json:
+        _echo_json(payload)
+        raise typer.Exit(code=0)
+
+    for item in items:
+        typer.echo(f"{item.fragment_id} | {item.title} | capabilities={','.join(item.required_capabilities)}")
+    raise typer.Exit(code=0)
+
+
+@app.command("govern-workflow-artifacts")
+def govern_workflow_artifacts(
+    as_json: bool = typer.Option(False, "--json", help="Print JSON instead of text."),
+) -> None:
+    settings = _settings()
+    state = _expert_state(settings)
+    governor = ArtifactLifecycleGovernorService()
+    items = [governor.apply(item) for item in state.list_workflow_artifacts()]
+    for item in items:
+        state.upsert_workflow_artifact(item)
+    payload = [item.to_mapping() for item in items]
+
+    if as_json:
+        _echo_json(payload)
+        raise typer.Exit(code=0)
+
+    for item in items:
+        typer.echo(
+            f"{item.record_id} | lifecycle={item.lifecycle_status} | "
+            f"quality={item.last_quality_score} | reason={item.lifecycle_reason}"
+        )
+    raise typer.Exit(code=0)
+
+
+@app.command("cleanup-test-workflows")
+def cleanup_test_workflows(
+    prefix: list[str] = typer.Option(
+        ["OCDE E2E"],
+        "--prefix",
+        help="Repeat this option to delete Dify apps and local workflow artifacts whose names start with the prefix.",
+    ),
+    as_json: bool = typer.Option(False, "--json", help="Print JSON instead of text."),
+) -> None:
+    settings = _settings()
+    report = _test_workflow_cleanup(settings).cleanup_by_prefixes(prefixes=prefix)
+    payload = report.to_mapping()
+    success = report.login_probe.status.value != "error" and report.failed_delete_count == 0
+
+    if as_json:
+        _echo_json(payload)
+        raise typer.Exit(code=0 if success else 1)
+
+    _print_probe(report.login_probe)
+    _print_probe(report.list_probe)
+    typer.echo(f"matched_apps={len(report.matched_apps)}")
+    typer.echo(f"deleted_apps={report.deleted_count}")
+    typer.echo(f"failed_deletes={report.failed_delete_count}")
+    typer.echo(f"removed_artifacts={len(report.removed_artifacts)}")
+    if report.artifact_path:
+        typer.echo(f"artifact_path={report.artifact_path}")
+    for item in report.matched_apps:
+        typer.echo(f"app={item['app_name']} | id={item['app_id']} | mode={item['mode']}")
+    for probe in report.delete_probes:
+        _print_probe(probe)
+    raise typer.Exit(code=0 if success else 1)
 
 
 @app.command("start-openclaw-gateway")
@@ -455,7 +681,7 @@ def get_workflow_block_config(
 
     _print_probe(probe)
     if payload:
-        typer.echo(json.dumps(payload, ensure_ascii=False, indent=2))
+        _echo_json(payload)
     raise typer.Exit(code=0 if probe.status.value != "error" else 1)
 
 
@@ -503,6 +729,7 @@ def plan_task_route(
     task: str = typer.Option(..., help="High-level task description used for routing."),
     validation_query: str = typer.Option("", help="Optional query sent into the workflow run."),
     sample_path: Path | None = typer.Option(None, help="Optional sample file used as a temporary knowledge source."),
+    file: list[Path] | None = typer.Option(None, "--file", help="Repeat this option to attach uploaded files for routing."),
     dataset_id: str = typer.Option("", help="Optional existing Dify dataset id."),
     workflow_mode: str = typer.Option("native", help="Preferred knowledge workflow mode: native or api-retrieval."),
     service_url_template: str = typer.Option("", help="Optional HTTP URL template for HTTP workflow routing."),
@@ -520,13 +747,14 @@ def plan_task_route(
     if force_refresh_memory or memory is None:
         memory, _ = memory_service.refresh()
 
-    route = _task_router().route(
-        request=ExpertTaskRequest(
+    request = RuntimeFileIngestionService().normalize_request(
+        ExpertTaskRequest(
             task=task,
             app_name="route-plan",
             validation_query=validation_query,
             sample_path=None if sample_path is None else str(sample_path),
             dataset_id=dataset_id.strip() or None,
+            runtime_files=_runtime_files_from_paths(file),
             workflow_mode=workflow_mode,
             service_url_template=service_url_template.strip() or None,
             provider_id=provider_id.strip() or None,
@@ -534,7 +762,10 @@ def plan_task_route(
             provider_name=provider_name.strip() or None,
             tool_name=tool_name.strip() or None,
             model_profile=model_profile.strip() or "small_text",
-        ),
+        )
+    ).request
+    route = _task_router().route(
+        request=request,
         blueprints=_blueprint_registry().list_blueprints(),
         workflow_artifacts=_expert_state(settings).list_workflow_artifacts(),
         exploration_memory=memory,
@@ -548,13 +779,20 @@ def plan_task_route(
         "required_capabilities": route.required_capabilities,
         "recommended_model_profile": route.recommended_model_profile,
         "confidence": route.confidence,
+        "planning_source": route.planning_source,
+        "planning_summary": route.planning_summary,
+        "intent_tags": route.intent_tags,
+        "strategy_hints": route.strategy_hints,
+        "feasibility_summary": route.feasibility_summary,
+        "feasibility_warnings": route.feasibility_warnings,
+        "feasibility_profile": None if route.feasibility_profile is None else route.feasibility_profile.to_mapping(),
     }
 
     if as_json:
-        typer.echo(json.dumps(payload, ensure_ascii=False, indent=2))
+        _echo_json(payload)
         raise typer.Exit(code=0 if route.action != "no_match" else 1)
 
-    typer.echo(json.dumps(payload, ensure_ascii=False, indent=2))
+    _echo_json(payload)
     raise typer.Exit(code=0 if route.action != "no_match" else 1)
 
 
@@ -565,6 +803,7 @@ def run_expert_task(
     validation_query: str = typer.Option("", help="Optional query sent into the workflow run."),
     description: str = typer.Option("", help="Description for newly created workflow apps."),
     sample_path: Path | None = typer.Option(None, help="Optional sample file used as a temporary knowledge source."),
+    file: list[Path] | None = typer.Option(None, "--file", help="Repeat this option to attach uploaded files for execution."),
     dataset_id: str = typer.Option("", help="Optional existing Dify dataset id."),
     workflow_mode: str = typer.Option("native", help="Preferred knowledge workflow mode when a knowledge blueprint is selected."),
     model_profile: str = typer.Option("small_text", help="Preferred model profile: small_text, balanced_text, or default."),
@@ -584,6 +823,18 @@ def run_expert_task(
         None,
         help="Path to a JSON file containing tool parameters. Takes precedence over --tool-parameters-json.",
     ),
+    preferred_language: str = typer.Option("zh-CN", help="Preferred output language, for example zh-CN or en-US."),
+    quality_threshold: float = typer.Option(0.72, help="Quality gate threshold between 0 and 1."),
+    max_tuning_rounds: int = typer.Option(3, help="Maximum auto-tuning rounds after the initial build."),
+    auto_tune: bool = typer.Option(True, help="Automatically tune and retry when the quality gate fails."),
+    enable_openclaw_evaluation: bool = typer.Option(
+        True,
+        help="Use the real OpenClaw agent as an additional evaluator during build quality checks.",
+    ),
+    enable_openclaw_tuning: bool = typer.Option(
+        True,
+        help="Use the real OpenClaw agent to suggest the next tuning move after a failed quality gate.",
+    ),
     publish_workflow: bool = typer.Option(True, help="Publish newly built workflows so they can be reused later."),
     prefer_reuse: bool = typer.Option(True, help="Prefer already published reusable workflows when possible."),
     force_refresh_memory: bool = typer.Option(False, help="Refresh exploration memory before routing."),
@@ -600,6 +851,7 @@ def run_expert_task(
             description=description,
             sample_path=None if sample_path is None else str(sample_path),
             dataset_id=dataset_id.strip() or None,
+            runtime_files=_runtime_files_from_paths(file),
             workflow_mode=workflow_mode,
             model_profile=model_profile.strip() or "small_text",
             external_service_url=external_service_url,
@@ -611,6 +863,12 @@ def run_expert_task(
             tool_label=tool_label.strip() or None,
             tool_description=tool_description,
             tool_parameters=tool_parameters,
+            preferred_language=preferred_language.strip() or "zh-CN",
+            quality_threshold=max(0.0, min(1.0, quality_threshold)),
+            max_tuning_rounds=max(0, max_tuning_rounds),
+            auto_tune=auto_tune,
+            enable_openclaw_evaluation=enable_openclaw_evaluation,
+            enable_openclaw_tuning=enable_openclaw_tuning,
             publish_workflow=publish_workflow,
             prefer_reuse=prefer_reuse,
             force_refresh_memory=force_refresh_memory,
@@ -627,6 +885,15 @@ def run_expert_task(
             "required_capabilities": result.route.required_capabilities,
             "recommended_model_profile": result.route.recommended_model_profile,
             "confidence": result.route.confidence,
+            "planning_source": result.route.planning_source,
+            "planning_summary": result.route.planning_summary,
+            "intent_tags": result.route.intent_tags,
+            "strategy_hints": result.route.strategy_hints,
+            "feasibility_summary": result.route.feasibility_summary,
+            "feasibility_warnings": result.route.feasibility_warnings,
+            "feasibility_profile": (
+                None if result.route.feasibility_profile is None else result.route.feasibility_profile.to_mapping()
+            ),
         },
         "workflow": None if result.workflow_result is None else _workflow_result_payload(result.workflow_result),
         "reused_artifact": None if result.reused_artifact is None else result.reused_artifact.to_mapping(),
@@ -634,15 +901,93 @@ def run_expert_task(
         "run_status": result.run_status,
         "run_outputs": result.run_outputs,
         "run_error": result.run_error,
+        "evaluation": None if result.evaluation is None else result.evaluation.to_mapping(),
+        "quality_gate_passed": result.quality_gate_passed,
+        "tuning_attempts": [item.to_mapping() for item in result.tuning_attempts],
         "exploration_memory_generated_at": None if result.exploration_memory is None else result.exploration_memory.generated_at,
     }
 
     if as_json:
-        typer.echo(json.dumps(payload, ensure_ascii=False, indent=2))
+        _echo_json(payload)
         raise typer.Exit(code=0 if result.run_status == "succeeded" else 1)
 
-    typer.echo(json.dumps(payload, ensure_ascii=False, indent=2))
+    _echo_json(payload)
     raise typer.Exit(code=0 if result.run_status == "succeeded" else 1)
+
+
+@app.command("list-expert-e2e-scenarios")
+def list_expert_e2e_scenarios(
+    as_json: bool = typer.Option(False, "--json", help="Print JSON instead of text."),
+) -> None:
+    settings = _settings()
+    items = [item.to_mapping() for item in _expert_e2e_validation(settings).list_scenarios()]
+    if as_json:
+        _echo_json(items)
+        raise typer.Exit(code=0)
+
+    for item in items:
+        typer.echo(f"{item['scenario_id']} | {item['title']} | {', '.join(item['tags'])}")
+    raise typer.Exit(code=0)
+
+
+@app.command("validate-expert-e2e-suite")
+def validate_expert_e2e_suite(
+    app_name_prefix: str = typer.Option(..., help="Prefix used to create Dify app names for the e2e scenarios."),
+    sample_path: Path | None = typer.Option(
+        None,
+        help="Optional sample file used as a temporary knowledge source. Defaults to examples/knowledge/ocde-sample-zh.txt.",
+    ),
+    dataset_id: str = typer.Option("", help="Optional existing Dify dataset id used instead of uploading a sample."),
+    scenario_id: list[str] = typer.Option(
+        [],
+        "--scenario-id",
+        help="Repeat to select specific scenarios. Defaults to the recommended e2e scenarios.",
+    ),
+    publish_workflow: bool = typer.Option(False, help="Publish workflows created by the e2e suite."),
+    prefer_reuse: bool = typer.Option(False, help="Allow reuse of already published expert workflows."),
+    force_refresh_memory: bool = typer.Option(False, help="Refresh exploration memory before the suite runs."),
+    max_tuning_rounds: int = typer.Option(2, help="Maximum tuning rounds per scenario."),
+    enable_openclaw_evaluation: bool = typer.Option(
+        True,
+        help="Use the real OpenClaw agent as an additional evaluator during the suite.",
+    ),
+    enable_openclaw_tuning: bool = typer.Option(
+        True,
+        help="Use the real OpenClaw agent to suggest the next tuning move during the suite.",
+    ),
+    as_json: bool = typer.Option(False, "--json", help="Print JSON instead of text."),
+) -> None:
+    settings = _settings()
+    resolved_dataset_id = dataset_id.strip() or None
+    resolved_sample_path = sample_path
+    if resolved_sample_path is None and resolved_dataset_id is None:
+        default_sample = settings.project_root / "examples" / "knowledge" / "ocde-sample-zh.txt"
+        if default_sample.exists():
+            resolved_sample_path = default_sample
+        else:
+            raise typer.BadParameter("Provide --sample-path or --dataset-id for e2e validation.")
+
+    report, report_path = _expert_e2e_validation(settings).validate(
+        app_name_prefix=app_name_prefix,
+        sample_path=resolved_sample_path,
+        dataset_id=resolved_dataset_id,
+        scenario_ids=scenario_id or None,
+        publish_workflow=publish_workflow,
+        prefer_reuse=prefer_reuse,
+        force_refresh_memory=force_refresh_memory,
+        max_tuning_rounds=max(0, max_tuning_rounds),
+        enable_openclaw_evaluation=enable_openclaw_evaluation,
+        enable_openclaw_tuning=enable_openclaw_tuning,
+    )
+    payload = report.to_mapping()
+    payload["report_path"] = str(report_path)
+
+    if as_json:
+        _echo_json(payload)
+        raise typer.Exit(code=0 if report.success else 1)
+
+    _echo_json(payload)
+    raise typer.Exit(code=0 if report.success else 1)
 
 
 @app.command("build-http-service-workflow")
@@ -682,7 +1027,7 @@ def build_http_service_workflow(
     }
 
     if as_json:
-        typer.echo(json.dumps(payload, ensure_ascii=False, indent=2))
+        _echo_json(payload)
         raise typer.Exit(code=0 if result.run_status == "succeeded" else 1)
 
     typer.echo(f"app_id={result.app_id}")
@@ -696,7 +1041,7 @@ def build_http_service_workflow(
     if result.run_error:
         typer.echo(f"run_error={result.run_error}")
     if result.run_outputs:
-        typer.echo(json.dumps(result.run_outputs, ensure_ascii=False, indent=2))
+        _echo_json(result.run_outputs)
     raise typer.Exit(code=0 if result.run_status == "succeeded" else 1)
 
 
@@ -764,7 +1109,7 @@ def build_tool_workflow(
     }
 
     if as_json:
-        typer.echo(json.dumps(payload, ensure_ascii=False, indent=2))
+        _echo_json(payload)
         raise typer.Exit(code=0 if result.run_status == "succeeded" else 1)
 
     typer.echo(f"app_id={result.app_id}")
@@ -778,7 +1123,7 @@ def build_tool_workflow(
     if result.run_error:
         typer.echo(f"run_error={result.run_error}")
     if result.run_outputs:
-        typer.echo(json.dumps(result.run_outputs, ensure_ascii=False, indent=2))
+        _echo_json(result.run_outputs)
     raise typer.Exit(code=0 if result.run_status == "succeeded" else 1)
 
 
@@ -843,7 +1188,7 @@ def validate_sample_knowledge_base(
     success = result.indexing_status == "completed" and workflow_status == "succeeded"
 
     if as_json:
-        typer.echo(json.dumps(payload, ensure_ascii=False, indent=2))
+        _echo_json(payload)
         raise typer.Exit(code=0 if success else 1)
 
     typer.echo(f"dataset_id={result.dataset_id}")
@@ -853,13 +1198,13 @@ def validate_sample_knowledge_base(
     typer.echo(f"indexing_status={result.indexing_status}")
     typer.echo(f"query={result.query}")
     typer.echo(f"workflow_mode={normalized_mode}")
-    typer.echo(json.dumps(result.hit_testing, ensure_ascii=False, indent=2))
+    _echo_json(result.hit_testing)
     if result.workflow_result is not None:
         typer.echo(f"workflow_app_id={result.workflow_result.app_id}")
         typer.echo(f"workflow_run_source={result.workflow_result.run_source}")
         typer.echo(f"workflow_run_status={result.workflow_result.run_status}")
         if result.workflow_result.run_outputs:
-            typer.echo(json.dumps(result.workflow_result.run_outputs, ensure_ascii=False, indent=2))
+            _echo_json(result.workflow_result.run_outputs)
         if result.workflow_result.run_error:
             typer.echo(f"workflow_run_error={result.workflow_result.run_error}")
     raise typer.Exit(code=0 if success else 1)
@@ -890,7 +1235,7 @@ def build_workflow_from_spec(
     }
 
     if as_json:
-        typer.echo(json.dumps(payload, ensure_ascii=False, indent=2))
+        _echo_json(payload)
         raise typer.Exit(code=0 if result.run_status == "succeeded" else 1)
 
     typer.echo(f"app_id={result.app_id}")
@@ -904,7 +1249,7 @@ def build_workflow_from_spec(
     if result.run_error:
         typer.echo(f"run_error={result.run_error}")
     if result.run_outputs:
-        typer.echo(json.dumps(result.run_outputs, ensure_ascii=False, indent=2))
+        _echo_json(result.run_outputs)
     raise typer.Exit(code=0 if result.run_status == "succeeded" else 1)
 
 
@@ -1001,7 +1346,7 @@ def validate_complex_capability_workflow(
     success = result.dataset.indexing_status == "completed" and result.workflow_result.run_status == "succeeded"
 
     if as_json:
-        typer.echo(json.dumps(payload, ensure_ascii=False, indent=2))
+        _echo_json(payload)
         raise typer.Exit(code=0 if success else 1)
 
     typer.echo(f"dataset_id={result.dataset.dataset_id}")
@@ -1015,12 +1360,12 @@ def validate_complex_capability_workflow(
         typer.echo(f"model={model_provider.strip()}::{model_name.strip()}")
     typer.echo(f"time_tool_provider_id={result.time_tool_provider_id}")
     typer.echo(f"time_tool_name={result.time_tool_name}")
-    typer.echo(json.dumps(result.dataset.hit_testing, ensure_ascii=False, indent=2))
+    _echo_json(result.dataset.hit_testing)
     typer.echo(f"workflow_app_id={result.workflow_result.app_id}")
     typer.echo(f"workflow_run_source={result.workflow_result.run_source}")
     typer.echo(f"workflow_run_status={result.workflow_result.run_status}")
     if result.workflow_result.run_outputs:
-        typer.echo(json.dumps(result.workflow_result.run_outputs, ensure_ascii=False, indent=2))
+        _echo_json(result.workflow_result.run_outputs)
     if result.workflow_result.run_error:
         typer.echo(f"workflow_run_error={result.workflow_result.run_error}")
     raise typer.Exit(code=0 if success else 1)
@@ -1099,7 +1444,7 @@ def validate_advanced_node_suite(
     )
 
     if as_json:
-        typer.echo(json.dumps(payload, ensure_ascii=False, indent=2))
+        _echo_json(payload)
         raise typer.Exit(code=0 if success else 1)
 
     if result.dataset is not None:
@@ -1121,7 +1466,7 @@ def validate_advanced_node_suite(
         typer.echo(f"run_source={workflow.run_source}")
         typer.echo(f"run_status={workflow.run_status}")
         if workflow.run_outputs:
-            typer.echo(json.dumps(workflow.run_outputs, ensure_ascii=False, indent=2))
+            _echo_json(workflow.run_outputs)
         if workflow.run_error:
             typer.echo(f"run_error={workflow.run_error}")
 
@@ -1175,7 +1520,7 @@ def build_minimal_workflow(
     }
 
     if as_json:
-        typer.echo(json.dumps(payload, ensure_ascii=False, indent=2))
+        _echo_json(payload)
         raise typer.Exit(code=0 if result.run_status == "succeeded" else 1)
 
     typer.echo(f"app_id={result.app_id}")
@@ -1190,8 +1535,88 @@ def build_minimal_workflow(
     if result.run_error:
         typer.echo(f"run_error={result.run_error}")
     if result.run_outputs:
-        typer.echo(json.dumps(result.run_outputs, ensure_ascii=False, indent=2))
+        _echo_json(result.run_outputs)
     raise typer.Exit(code=0 if result.run_status == "succeeded" else 1)
+
+
+@app.command("list-component-templates")
+def list_component_templates(
+    as_json: bool = typer.Option(False, "--json", help="Print JSON instead of text."),
+) -> None:
+    settings = _settings()
+    items = [item.to_mapping() for item in _component_library(settings).list_templates()]
+    if as_json:
+        _echo_json(items)
+        raise typer.Exit(code=0)
+
+    for item in items:
+        typer.echo(
+            f"{item['component_id']} | {item['generation_mode']} | {item['title']} | {item['summary']}"
+        )
+    raise typer.Exit(code=0)
+
+
+@app.command("generate-component-bundle")
+def generate_component_bundle(
+    output_dir: Path | None = typer.Option(None, help="Output directory for the generated component bundle."),
+    service_base_url: str = typer.Option(
+        "http://host.docker.internal:18921",
+        help="Base URL used by generated HTTP-service components.",
+    ),
+    as_json: bool = typer.Option(False, "--json", help="Print JSON instead of text."),
+) -> None:
+    settings = _settings()
+    target_dir = output_dir or (settings.project_root / "runtime" / "component-bundles" / "default")
+    bundle_path = _component_library(settings).generate_bundle(
+        output_dir=target_dir,
+        service_base_url=service_base_url,
+    )
+    payload = {
+        "bundle_path": str(bundle_path),
+        "service_base_url": service_base_url,
+        "component_count": len(_component_library(settings).list_templates()),
+    }
+    if as_json:
+        _echo_json(payload)
+        raise typer.Exit(code=0)
+
+    _echo_json(payload)
+    raise typer.Exit(code=0)
+
+
+@app.command("build-component-workflows")
+def build_component_workflows(
+    component_id: list[str] = typer.Option(
+        [],
+        "--component-id",
+        help="Repeat this option to build a subset of component ids. Builds all by default.",
+    ),
+    service_base_url: str = typer.Option(
+        "http://host.docker.internal:18921",
+        help="Base URL used by HTTP-service components.",
+    ),
+    app_name_prefix: str = typer.Option("", help="Optional prefix for generated app names."),
+    model_profile: str = typer.Option("small_text", help="Preferred model profile for generated components."),
+    publish: bool = typer.Option(False, help="Publish generated workflows after validation."),
+    as_json: bool = typer.Option(False, "--json", help="Print JSON instead of text."),
+) -> None:
+    settings = _settings()
+    results = _component_library(settings).build_components(
+        component_ids=component_id,
+        service_base_url=service_base_url,
+        app_name_prefix=app_name_prefix,
+        publish=publish,
+        model_profile=model_profile,
+    )
+    payload = [item.to_mapping() for item in results]
+    success = all(item.run_status == "succeeded" for item in results)
+
+    if as_json:
+        _echo_json(payload)
+        raise typer.Exit(code=0 if success else 1)
+
+    _echo_json(payload)
+    raise typer.Exit(code=0 if success else 1)
 
 
 def main() -> None:

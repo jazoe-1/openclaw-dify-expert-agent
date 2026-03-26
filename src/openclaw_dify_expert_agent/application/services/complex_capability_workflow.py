@@ -3,10 +3,14 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any
 
+from openclaw_dify_expert_agent.application.services.complex_output_contract import (
+    build_complex_capability_output_contract,
+)
 from openclaw_dify_expert_agent.application.services.llm_model_selection import (
     LLMModelSelectionService,
 )
 from openclaw_dify_expert_agent.domain.expert import MODEL_PROFILE_BALANCED_TEXT
+from openclaw_dify_expert_agent.domain.feasibility import TaskFeasibilityProfile
 from openclaw_dify_expert_agent.application.services.knowledge_validation import (
     KnowledgeValidationService,
 )
@@ -21,6 +25,9 @@ from openclaw_dify_expert_agent.infrastructure.dify.advanced_graphs import (
 )
 from openclaw_dify_expert_agent.infrastructure.dify.client import DifyClient
 from openclaw_dify_expert_agent.infrastructure.dify.graph_factory import DEFAULT_WORKFLOW_FEATURES
+from openclaw_dify_expert_agent.infrastructure.dify.structured_response_packager import (
+    apply_structured_response_packager,
+)
 
 
 class ComplexCapabilityWorkflowService:
@@ -46,8 +53,12 @@ class ComplexCapabilityWorkflowService:
         time_tool_name: str = "current_time",
         time_tool_timezone: str = "Asia/Shanghai",
         time_tool_format: str = "%Y-%m-%d %H:%M:%S",
+        retrieval_model_override: dict[str, Any] | None = None,
+        response_sections: list[str] | None = None,
+        quality_prompt_suffix: str = "",
         indexing_timeout_seconds: int = 180,
         poll_interval_seconds: int = 3,
+        task_profile: TaskFeasibilityProfile | None = None,
     ) -> ComplexWorkflowValidationResult:
         prepared = self._knowledge_validation.prepare_sample_dataset(
             sample_path=sample_path,
@@ -60,7 +71,7 @@ class ComplexCapabilityWorkflowService:
             app_name=app_name,
             validation_query=validation_query,
             dataset_id=prepared.dataset_id,
-            retrieval_model=prepared.retrieval_model,
+            retrieval_model=retrieval_model_override or prepared.retrieval_model,
             description=description,
             publish_workflow=publish_workflow,
             external_service_url=external_service_url,
@@ -71,6 +82,9 @@ class ComplexCapabilityWorkflowService:
             time_tool_name=time_tool_name,
             time_tool_timezone=time_tool_timezone,
             time_tool_format=time_tool_format,
+            response_sections=response_sections,
+            quality_prompt_suffix=quality_prompt_suffix,
+            task_profile=task_profile,
         )
         time_tool = self._resolve_time_tool(
             provider_id_hint=time_tool_provider_id,
@@ -97,18 +111,23 @@ class ComplexCapabilityWorkflowService:
         description: str = "",
         publish_workflow: bool = False,
         external_service_url: str = "https://postman-echo.com/get",
-        model_provider: str | None,
-        model_name: str | None,
+        model_provider: str | None = None,
+        model_name: str | None = None,
         model_profile: str = MODEL_PROFILE_BALANCED_TEXT,
         time_tool_provider_id: str = "time",
         time_tool_name: str = "current_time",
         time_tool_timezone: str = "Asia/Shanghai",
         time_tool_format: str = "%Y-%m-%d %H:%M:%S",
+        response_sections: list[str] | None = None,
+        quality_prompt_suffix: str = "",
+        task_profile: TaskFeasibilityProfile | None = None,
     ):
         model_probe, model = self._model_selection.select_model(
             profile=model_profile,
             model_provider=model_provider,
             model_name=model_name,
+            feasibility_profile=task_profile,
+            build_strategy="complex",
         )
         if model_probe.status == ProbeStatus.ERROR or model is None:
             raise RuntimeError(model_probe.detail)
@@ -129,30 +148,50 @@ class ComplexCapabilityWorkflowService:
         )
 
         normalized_retrieval_model = retrieval_model or self._knowledge_validation.default_retrieval_model()
+        contract = build_complex_capability_output_contract(
+            response_sections=response_sections,
+            quality_prompt_suffix=quality_prompt_suffix,
+            task_profile=task_profile,
+        )
+        graph = build_complex_capability_workflow_graph(
+            dataset_id=dataset_id,
+            dataset_api_key=dataset_api_key,
+            service_api_base_url=self._dify.service_api_base_url(),
+            retrieval_model=normalized_retrieval_model,
+            external_service_url=external_service_url,
+            model_provider=str(model["provider"]),
+            model_name=str(model["model"]),
+            time_tool_provider_id=time_tool["provider_id"],
+            time_tool_provider_type=time_tool["provider_type"],
+            time_tool_provider_name=time_tool["provider_name"],
+            time_tool_name=time_tool["tool_name"],
+            time_tool_label=time_tool["tool_label"],
+            time_tool_description=time_tool["tool_description"],
+            time_tool_parameters=time_tool["tool_parameters"],
+            synthesis_system_prompt=contract.synthesis_system_prompt,
+            synthesis_user_prompt_suffix=contract.synthesis_user_prompt_suffix,
+            review_system_prompt=contract.review_system_prompt,
+        )
+        graph = apply_structured_response_packager(
+            graph=graph,
+            source_node_id="llm_review_1",
+            source_node_type="llm",
+            response_sections=contract.packager_sections,
+            position_x=1700,
+            position_y=320,
+        )
         return self._workflow_spec.build_and_validate(
             WorkflowSpec(
                 app_name=app_name,
                 validation_query=validation_query,
-                graph=build_complex_capability_workflow_graph(
-                    dataset_id=dataset_id,
-                    dataset_api_key=dataset_api_key,
-                    service_api_base_url=self._dify.service_api_base_url(),
-                    retrieval_model=normalized_retrieval_model,
-                    external_service_url=external_service_url,
-                    model_provider=str(model["provider"]),
-                    model_name=str(model["model"]),
-                    time_tool_provider_id=time_tool["provider_id"],
-                    time_tool_provider_type=time_tool["provider_type"],
-                    time_tool_provider_name=time_tool["provider_name"],
-                    time_tool_name=time_tool["tool_name"],
-                    time_tool_label=time_tool["tool_label"],
-                    time_tool_description=time_tool["tool_description"],
-                    time_tool_parameters=time_tool["tool_parameters"],
-                ),
+                graph=graph,
                 features=DEFAULT_WORKFLOW_FEATURES,
                 description=description,
                 publish=publish_workflow,
-                marked_comment="created by ocde complex capability workflow service",
+                marked_comment=(
+                    "created by ocde complex capability workflow service "
+                    f"contract={contract.version}"
+                ),
                 fallback_to_published_on_failure=publish_workflow,
                 published_validation_user="ocde-complex-validator",
             )
