@@ -6,6 +6,7 @@ from openclaw_dify_expert_agent.application.services.llm_model_selection import 
 from openclaw_dify_expert_agent.application.services.workflow_spec import WorkflowSpecService
 from openclaw_dify_expert_agent.domain.expert import MODEL_PROFILE_BALANCED_TEXT
 from openclaw_dify_expert_agent.domain.feasibility import TaskFeasibilityProfile
+from openclaw_dify_expert_agent.domain.workflow_compile import LONG_TEXT_EXECUTION_AUTO
 from openclaw_dify_expert_agent.domain.workflow_spec import WorkflowSpec, WorkflowSpecResult
 from openclaw_dify_expert_agent.infrastructure.dify.advanced_graphs import (
     build_long_text_analysis_workflow_graph,
@@ -41,6 +42,8 @@ class LongTextAnalysisWorkflowService:
         preferred_language: str = "zh-CN",
         response_sections: list[str] | None = None,
         task_profile: TaskFeasibilityProfile | None = None,
+        execution_mode: str = LONG_TEXT_EXECUTION_AUTO,
+        published_certification_required: bool | None = None,
     ) -> WorkflowSpecResult:
         _, model = self._model_selection.select_model(
             profile=model_profile,
@@ -57,6 +60,7 @@ class LongTextAnalysisWorkflowService:
             model_name=str(model["model"]),
             preferred_language=preferred_language,
             response_sections=response_sections or DEFAULT_LONG_TEXT_RESPONSE_SECTIONS,
+            execution_mode=execution_mode,
         )
         normalized_inputs = {
             str(key): value
@@ -80,5 +84,6 @@ class LongTextAnalysisWorkflowService:
             marked_comment="created by ocde long text analysis workflow service",
             fallback_to_published_on_failure=publish,
             published_validation_user="ocde-long-text-validator",
+            published_certification_required=bool(publish and published_certification_required),
         )
         return self._workflow_spec.build_and_validate(spec)

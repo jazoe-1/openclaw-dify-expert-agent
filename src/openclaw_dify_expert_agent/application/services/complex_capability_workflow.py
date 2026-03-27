@@ -11,6 +11,7 @@ from openclaw_dify_expert_agent.application.services.llm_model_selection import 
 )
 from openclaw_dify_expert_agent.domain.expert import MODEL_PROFILE_BALANCED_TEXT
 from openclaw_dify_expert_agent.domain.feasibility import TaskFeasibilityProfile
+from openclaw_dify_expert_agent.domain.workflow_compile import COMPLEX_STABILITY_STANDARD
 from openclaw_dify_expert_agent.application.services.knowledge_validation import (
     KnowledgeValidationService,
 )
@@ -56,6 +57,8 @@ class ComplexCapabilityWorkflowService:
         retrieval_model_override: dict[str, Any] | None = None,
         response_sections: list[str] | None = None,
         quality_prompt_suffix: str = "",
+        stability_mode: str = COMPLEX_STABILITY_STANDARD,
+        published_certification_required: bool | None = None,
         indexing_timeout_seconds: int = 180,
         poll_interval_seconds: int = 3,
         task_profile: TaskFeasibilityProfile | None = None,
@@ -84,6 +87,8 @@ class ComplexCapabilityWorkflowService:
             time_tool_format=time_tool_format,
             response_sections=response_sections,
             quality_prompt_suffix=quality_prompt_suffix,
+            stability_mode=stability_mode,
+            published_certification_required=published_certification_required,
             task_profile=task_profile,
         )
         time_tool = self._resolve_time_tool(
@@ -120,6 +125,8 @@ class ComplexCapabilityWorkflowService:
         time_tool_format: str = "%Y-%m-%d %H:%M:%S",
         response_sections: list[str] | None = None,
         quality_prompt_suffix: str = "",
+        stability_mode: str = COMPLEX_STABILITY_STANDARD,
+        published_certification_required: bool | None = None,
         task_profile: TaskFeasibilityProfile | None = None,
     ):
         model_probe, model = self._model_selection.select_model(
@@ -170,7 +177,10 @@ class ComplexCapabilityWorkflowService:
             time_tool_parameters=time_tool["tool_parameters"],
             synthesis_system_prompt=contract.synthesis_system_prompt,
             synthesis_user_prompt_suffix=contract.synthesis_user_prompt_suffix,
-            review_system_prompt=contract.review_system_prompt,
+            review_system_prompt=self._review_prompt_for_stability(
+                review_system_prompt=contract.review_system_prompt,
+                stability_mode=stability_mode,
+            ),
         )
         graph = apply_structured_response_packager(
             graph=graph,
@@ -194,8 +204,22 @@ class ComplexCapabilityWorkflowService:
                 ),
                 fallback_to_published_on_failure=publish_workflow,
                 published_validation_user="ocde-complex-validator",
+                published_certification_required=bool(publish_workflow and published_certification_required),
             )
         )
+
+    @staticmethod
+    def _review_prompt_for_stability(*, review_system_prompt: str, stability_mode: str) -> str:
+        normalized = stability_mode.strip().lower()
+        if normalized != "stability_certified":
+            return review_system_prompt
+        addition = (
+            "Before finishing, explicitly verify that the final answer keeps runtime evidence, "
+            "knowledge grounding, and failure disclosures visible for published reuse."
+        )
+        if addition in review_system_prompt:
+            return review_system_prompt
+        return f"{review_system_prompt}\n{addition}"
 
     def _resolve_time_tool(
         self,

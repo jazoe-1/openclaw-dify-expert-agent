@@ -58,6 +58,9 @@ from openclaw_dify_expert_agent.application.services.tool_workflow import ToolWo
 from openclaw_dify_expert_agent.application.services.workflow_publication import (
     WorkflowPublicationService,
 )
+from openclaw_dify_expert_agent.application.services.workflow_graph_compiler import (
+    WorkflowGraphCompilerService,
+)
 from openclaw_dify_expert_agent.domain.expert import (
     TASK_ROUTE_BUILD_BLUEPRINT,
     TASK_ROUTE_MISSING_INPUTS,
@@ -111,6 +114,7 @@ class ExpertTaskExecutorService:
         tool_resolver: ToolDefinitionResolverService | None = None,
         artifact_governor: ArtifactLifecycleGovernorService | None = None,
         observability: ExecutionObservabilityService | None = None,
+        compiler: WorkflowGraphCompilerService | None = None,
     ) -> None:
         self._state = state
         self._memory = memory
@@ -133,6 +137,7 @@ class ExpertTaskExecutorService:
         self._tool_resolver = tool_resolver or ToolDefinitionResolverService()
         self._artifact_governor = artifact_governor or ArtifactLifecycleGovernorService()
         self._observability = observability
+        self._compiler = compiler or WorkflowGraphCompilerService()
 
     def execute(self, request: ExpertTaskRequest) -> ExpertTaskResult:
         memory = self._memory.load()
@@ -509,7 +514,10 @@ class ExpertTaskExecutorService:
             )
 
         if request.publish_workflow:
+            publish_request = replace(current_request, publish_workflow=True)
             publish_error = self._publish_results(
+                request=publish_request,
+                route=current_route,
                 primary_result=build["result"],
                 extra_results=build.get("extra_results") or [],
                 blueprint=current_blueprint,
@@ -594,6 +602,12 @@ class ExpertTaskExecutorService:
             build_strategy=blueprint.build_strategy,
             blueprint_id=blueprint.blueprint_id,
         )
+        compile_plan = self._compiler.compile(
+            request=request,
+            blueprint=blueprint,
+            route=route,
+            feasibility_profile=feasibility_profile,
+        )
 
         if blockers:
             error = "Infeasible workflow strategy: " + " ".join(blockers)
@@ -607,6 +621,7 @@ class ExpertTaskExecutorService:
                     run_error=error,
                 ),
                 "guard_error": error,
+                "compile_plan": compile_plan,
             }
 
         if blueprint.build_strategy == "minimal":
@@ -623,7 +638,7 @@ class ExpertTaskExecutorService:
                     build_strategy="minimal",
                 )
             )
-            return {"result": self._to_spec_result(result)}
+            return {"result": self._to_spec_result(result), "compile_plan": compile_plan}
 
         if blueprint.build_strategy == "http-service":
             result = self._http_workflow.build_and_validate(
@@ -642,6 +657,7 @@ class ExpertTaskExecutorService:
             return {
                 "result": result,
                 "external_service_urls": [request.service_url_template] if request.service_url_template else [],
+                "compile_plan": compile_plan,
             }
 
         if blueprint.build_strategy == "tool":
@@ -667,7 +683,7 @@ class ExpertTaskExecutorService:
             bound_tool = []
             if request.provider_id and request.tool_name:
                 bound_tool.append(f"{request.provider_id}::{request.tool_name}")
-            return {"result": result, "bound_tool_ids": bound_tool}
+            return {"result": result, "bound_tool_ids": bound_tool, "compile_plan": compile_plan}
 
         if blueprint.build_strategy == "long-text-analysis":
             if self._long_text_workflow is None:
@@ -687,8 +703,10 @@ class ExpertTaskExecutorService:
                 preferred_language=request.preferred_language,
                 response_sections=request.response_sections,
                 task_profile=feasibility_profile,
+                execution_mode=compile_plan.long_text_execution_mode,
+                published_certification_required=compile_plan.published_certification_required,
             )
-            return {"result": result}
+            return {"result": result, "compile_plan": compile_plan}
 
         if blueprint.build_strategy in {"knowledge-native", "knowledge-api"}:
             workflow_mode = "native" if blueprint.build_strategy == "knowledge-native" else "api-retrieval"
@@ -704,9 +722,11 @@ class ExpertTaskExecutorService:
                     workflow_mode=workflow_mode,
                     model_profile=model_profile,
                     answer_prompt_suffix=request.quality_prompt_suffix,
+                    query_mode=compile_plan.knowledge_query_mode,
+                    published_certification_required=compile_plan.published_certification_required,
                     task_profile=feasibility_profile,
                 )
-                return {"result": result, "bound_dataset_ids": [request.dataset_id]}
+                return {"result": result, "bound_dataset_ids": [request.dataset_id], "compile_plan": compile_plan}
 
             sample_result = self._knowledge_validation.create_sample_dataset_and_validate(
                 sample_path=Path(request.sample_path or ""),
@@ -718,11 +738,17 @@ class ExpertTaskExecutorService:
                 model_profile=model_profile,
                 retrieval_model_override=retrieval_model,
                 answer_prompt_suffix=request.quality_prompt_suffix,
+                query_mode=compile_plan.knowledge_query_mode,
+                published_certification_required=compile_plan.published_certification_required,
                 task_profile=feasibility_profile,
             )
             if sample_result.workflow_result is None:
                 raise RuntimeError("Knowledge workflow creation did not return a workflow result.")
-            return {"result": sample_result.workflow_result, "bound_dataset_ids": [sample_result.dataset_id]}
+            return {
+                "result": sample_result.workflow_result,
+                "bound_dataset_ids": [sample_result.dataset_id],
+                "compile_plan": compile_plan,
+            }
 
         if blueprint.build_strategy == "complex":
             retrieval_model = request.knowledge_retrieval_model or None
@@ -738,6 +764,8 @@ class ExpertTaskExecutorService:
                     model_profile=model_profile,
                     response_sections=request.response_sections,
                     quality_prompt_suffix=request.quality_prompt_suffix,
+                    stability_mode=compile_plan.complex_stability_mode,
+                    published_certification_required=compile_plan.published_certification_required,
                     task_profile=feasibility_profile,
                 )
                 return {
@@ -745,6 +773,7 @@ class ExpertTaskExecutorService:
                     "bound_dataset_ids": [request.dataset_id],
                     "bound_tool_ids": ["time::current_time"],
                     "external_service_urls": [request.external_service_url],
+                    "compile_plan": compile_plan,
                 }
 
             sample_result = self._complex_workflow.create_sample_dataset_and_validate(
@@ -758,6 +787,8 @@ class ExpertTaskExecutorService:
                 retrieval_model_override=retrieval_model,
                 response_sections=request.response_sections,
                 quality_prompt_suffix=request.quality_prompt_suffix,
+                stability_mode=compile_plan.complex_stability_mode,
+                published_certification_required=compile_plan.published_certification_required,
                 task_profile=feasibility_profile,
             )
             return {
@@ -765,6 +796,7 @@ class ExpertTaskExecutorService:
                 "bound_dataset_ids": [sample_result.dataset.dataset_id],
                 "bound_tool_ids": [f"{sample_result.time_tool_provider_id}::{sample_result.time_tool_name}"],
                 "external_service_urls": [sample_result.external_service_url],
+                "compile_plan": compile_plan,
             }
 
         if blueprint.build_strategy == "advanced-suite":
@@ -785,6 +817,7 @@ class ExpertTaskExecutorService:
                         suite.native_knowledge_workflow.workflow_result,
                     ],
                     "bound_dataset_ids": [request.dataset_id],
+                    "compile_plan": compile_plan,
                 }
 
             suite = self._advanced_nodes.validate_suite(
@@ -803,6 +836,7 @@ class ExpertTaskExecutorService:
                     suite.native_knowledge_workflow.workflow_result,
                 ],
                 "bound_dataset_ids": [] if suite.dataset is None else [suite.dataset.dataset_id],
+                "compile_plan": compile_plan,
             }
 
         raise RuntimeError(f"Unsupported blueprint strategy: {blueprint.build_strategy}")
@@ -810,10 +844,20 @@ class ExpertTaskExecutorService:
     def _publish_results(
         self,
         *,
+        request: ExpertTaskRequest,
+        route: TaskRouteDecision,
         primary_result: WorkflowSpecResult,
         extra_results: list[WorkflowSpecResult],
         blueprint: CapabilityBlueprint,
     ) -> str | None:
+        compile_plan = self._compiler.compile(
+            request=request,
+            blueprint=blueprint,
+            route=route,
+            feasibility_profile=route.feasibility_profile,
+        )
+        validation_query = request.validation_query.strip() or request.task.strip()
+        input_contract = self._input_contract_for_blueprint(blueprint=blueprint)
         for result in [primary_result, *extra_results]:
             if not result.app_id or result.published:
                 continue
@@ -824,6 +868,27 @@ class ExpertTaskExecutorService:
             )
             if probe.status.value == "error":
                 return f"Quality gate passed but publish failed for app {result.app_name}: {probe.detail}"
+            if compile_plan.published_certification_required:
+                certification = self._published_workflows.run(
+                    app_id=result.app_id,
+                    app_name=result.app_name,
+                    mode=result.mode,
+                    inputs=self._inputs_for_contract(
+                        request=request,
+                        input_contract=input_contract,
+                        validation_query=validation_query,
+                    ),
+                    runtime_files=request.runtime_files if input_contract.accepts_runtime_files else None,
+                    user="ocde-published-certifier",
+                )
+                result.published_certified = certification.run_status == "succeeded"
+                result.published_certified_at = datetime.now(UTC).isoformat() if result.published_certified else None
+                result.published_certification_error = None if result.published_certified else certification.run_error
+                if certification.run_status != "succeeded":
+                    return (
+                        f"Published certification failed for app {result.app_name}: "
+                        f"{certification.run_error or 'unknown certification error'}"
+                    )
         return None
 
     def _register_artifacts(
@@ -864,6 +929,9 @@ class ExpertTaskExecutorService:
                 external_service_urls=external_service_urls,
                 published=result.published,
                 published_at=result.published_at,
+                published_certified=result.published_certified,
+                published_certified_at=result.published_certified_at,
+                published_certification_error=result.published_certification_error,
                 created_at=now,
                 updated_at=now,
                 last_run_status=result.run_status,
@@ -924,7 +992,20 @@ class ExpertTaskExecutorService:
         artifact: WorkflowArtifactRecord,
         validation_query: str,
     ) -> dict[str, object]:
-        accepted_inputs = set(artifact.input_contract.accepted_inputs)
+        return ExpertTaskExecutorService._inputs_for_contract(
+            request=request,
+            input_contract=artifact.input_contract,
+            validation_query=validation_query,
+        )
+
+    @staticmethod
+    def _inputs_for_contract(
+        *,
+        request: ExpertTaskRequest,
+        input_contract: WorkflowInputContract,
+        validation_query: str,
+    ) -> dict[str, object]:
+        accepted_inputs = set(input_contract.accepted_inputs)
         if "document_text" in accepted_inputs:
             return {
                 "document_text": (request.document_text or "").strip(),

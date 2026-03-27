@@ -25,6 +25,12 @@ from openclaw_dify_expert_agent.domain.quality import (
     WorkflowTuningPlan,
 )
 from openclaw_dify_expert_agent.domain.workflow import DEFAULT_MINIMAL_SYSTEM_PROMPT
+from openclaw_dify_expert_agent.domain.workflow_compile import (
+    KNOWLEDGE_QUERY_MODE_EXPANDED,
+    KNOWLEDGE_QUERY_MODE_SINGLE,
+    LONG_TEXT_EXECUTION_CHUNKED_REDUCE,
+    LONG_TEXT_EXECUTION_DIRECT,
+)
 from openclaw_dify_expert_agent.domain.workflow_spec import WorkflowSpecResult
 
 
@@ -120,6 +126,22 @@ class ExpertWorkflowTunerService:
             plan = self._knowledge_mode_plan(
                 request=request,
                 blueprint=blueprint,
+                evaluation=evaluation,
+                used=used,
+            )
+            if plan is not None:
+                return plan
+            plan = self._knowledge_structure_plan(
+                request=request,
+                evaluation=evaluation,
+                used=used,
+            )
+            if plan is not None:
+                return plan
+
+        if blueprint.build_strategy == "long-text-analysis":
+            plan = self._long_text_structure_plan(
+                request=request,
                 evaluation=evaluation,
                 used=used,
             )
@@ -222,6 +244,72 @@ class ExpertWorkflowTunerService:
                 confidence=0.62,
             )
         return None
+
+    def _knowledge_structure_plan(
+        self,
+        *,
+        request: ExpertTaskRequest,
+        evaluation: ExpertQualityEvaluation,
+        used: set[str],
+    ) -> WorkflowTuningPlan | None:
+        if "expand_knowledge_queries" in used:
+            return None
+        if request.knowledge_query_mode.strip().lower() == KNOWLEDGE_QUERY_MODE_EXPANDED:
+            return None
+        signal_map = {item.name: item for item in evaluation.signals}
+        task_failed = not bool(getattr(signal_map.get("task_alignment"), "passed", False))
+        scenario_failed = not bool(getattr(signal_map.get("scenario_alignment"), "passed", False))
+        grounding_failed = not bool(getattr(signal_map.get("grounding_evidence"), "passed", True))
+        verification_failed = not bool(getattr(signal_map.get("verification_evidence"), "passed", True))
+        if not (task_failed or scenario_failed or grounding_failed or verification_failed):
+            return None
+        retrieval = dict(request.knowledge_retrieval_model)
+        try:
+            top_k = int(retrieval.get("top_k") or 3)
+        except (TypeError, ValueError):
+            top_k = 3
+        if verification_failed and top_k >= 6:
+            return None
+        retrieval["top_k"] = min(8, max(5, top_k + 2))
+        retrieval.setdefault("search_method", "keyword_search")
+        retrieval["score_threshold_enabled"] = False
+        retrieval["score_threshold"] = 0.0
+        return WorkflowTuningPlan(
+            strategy="expand_knowledge_queries",
+            reason="Upgrade retrieval from single-query lookup to expanded-query evidence collection.",
+            request_overrides={
+                "knowledge_query_mode": KNOWLEDGE_QUERY_MODE_EXPANDED,
+                "knowledge_retrieval_model": retrieval,
+            },
+            planner_source=WORKFLOW_TUNING_HEURISTIC,
+            confidence=0.73,
+        )
+
+    def _long_text_structure_plan(
+        self,
+        *,
+        request: ExpertTaskRequest,
+        evaluation: ExpertQualityEvaluation,
+        used: set[str],
+    ) -> WorkflowTuningPlan | None:
+        strategy = f"switch_long_text_execution_mode:{LONG_TEXT_EXECUTION_CHUNKED_REDUCE}"
+        if strategy in used:
+            return None
+        if request.long_text_execution_mode.strip().lower() == LONG_TEXT_EXECUTION_CHUNKED_REDUCE:
+            return None
+        signal_map = {item.name: item for item in evaluation.signals}
+        task_failed = not bool(getattr(signal_map.get("task_alignment"), "passed", False))
+        scenario_failed = not bool(getattr(signal_map.get("scenario_alignment"), "passed", False))
+        execution_failed = not bool(getattr(signal_map.get("workflow_execution"), "passed", True))
+        if not (task_failed or scenario_failed or execution_failed):
+            return None
+        return WorkflowTuningPlan(
+            strategy=strategy,
+            reason="Switch long-text processing to chunked_reduce so the workflow stops depending on direct full-context reasoning.",
+            request_overrides={"long_text_execution_mode": LONG_TEXT_EXECUTION_CHUNKED_REDUCE},
+            planner_source=WORKFLOW_TUNING_HEURISTIC,
+            confidence=0.71,
+        )
 
     def _synthesis_plan(
         self,
@@ -622,6 +710,26 @@ class ExpertWorkflowTunerService:
                 sanitized_retrieval["score_threshold"] = max(0.0, min(1.0, normalized_threshold))
             if sanitized_retrieval:
                 sanitized["knowledge_retrieval_model"] = sanitized_retrieval
+
+        knowledge_query_mode = overrides.get("knowledge_query_mode")
+        if (
+            target_blueprint.build_strategy in {"knowledge-native", "knowledge-api"}
+            and isinstance(knowledge_query_mode, str)
+            and knowledge_query_mode.strip().lower() in {KNOWLEDGE_QUERY_MODE_SINGLE, KNOWLEDGE_QUERY_MODE_EXPANDED}
+        ):
+            sanitized["knowledge_query_mode"] = knowledge_query_mode.strip().lower()
+
+        long_text_execution_mode = overrides.get("long_text_execution_mode")
+        if (
+            target_blueprint.build_strategy == "long-text-analysis"
+            and isinstance(long_text_execution_mode, str)
+            and long_text_execution_mode.strip().lower()
+            in {LONG_TEXT_EXECUTION_DIRECT, LONG_TEXT_EXECUTION_CHUNKED_REDUCE}
+        ):
+            sanitized["long_text_execution_mode"] = long_text_execution_mode.strip().lower()
+
+        if isinstance(overrides.get("published_certification_required"), bool):
+            sanitized["published_certification_required"] = overrides["published_certification_required"]
 
         if target_blueprint.build_strategy == "http-service" and isinstance(overrides.get("synthesize_http_response"), bool):
             sanitized["synthesize_http_response"] = overrides["synthesize_http_response"]

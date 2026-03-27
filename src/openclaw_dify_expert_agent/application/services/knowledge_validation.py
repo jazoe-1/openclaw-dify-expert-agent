@@ -16,6 +16,7 @@ from openclaw_dify_expert_agent.application.services.llm_model_selection import 
 )
 from openclaw_dify_expert_agent.domain.expert import MODEL_PROFILE_DEFAULT
 from openclaw_dify_expert_agent.domain.feasibility import TaskFeasibilityProfile
+from openclaw_dify_expert_agent.domain.workflow_compile import KNOWLEDGE_QUERY_MODE_SINGLE
 from openclaw_dify_expert_agent.application.services.workflow_spec import WorkflowSpecService
 from openclaw_dify_expert_agent.domain.advanced_validation import (
     KnowledgeValidationResult,
@@ -52,6 +53,8 @@ class KnowledgeValidationService:
         model_name: str | None = None,
         retrieval_model_override: dict[str, Any] | None = None,
         answer_prompt_suffix: str = "",
+        query_mode: str = KNOWLEDGE_QUERY_MODE_SINGLE,
+        published_certification_required: bool | None = None,
         indexing_timeout_seconds: int = 180,
         poll_interval_seconds: int = 3,
         task_profile: TaskFeasibilityProfile | None = None,
@@ -85,6 +88,8 @@ class KnowledgeValidationService:
             model_provider=str(model["provider"]),
             model_name=str(model["model"]),
             answer_prompt_suffix=answer_prompt_suffix,
+            query_mode=query_mode,
+            published_certification_required=published_certification_required,
             task_profile=task_profile,
         )
 
@@ -114,6 +119,8 @@ class KnowledgeValidationService:
         model_provider: str | None = None,
         model_name: str | None = None,
         answer_prompt_suffix: str = "",
+        query_mode: str = KNOWLEDGE_QUERY_MODE_SINGLE,
+        published_certification_required: bool | None = None,
         task_profile: TaskFeasibilityProfile | None = None,
     ):
         normalized_retrieval_model = retrieval_model or self.default_retrieval_model()
@@ -143,6 +150,8 @@ class KnowledgeValidationService:
             publish_workflow=publish_workflow,
             workflow_mode=workflow_mode,
             answer_prompt_suffix=answer_prompt_suffix,
+            query_mode=query_mode,
+            published_certification_required=published_certification_required,
             task_profile=task_profile,
         )
 
@@ -178,6 +187,8 @@ class KnowledgeValidationService:
         publish_workflow: bool,
         workflow_mode: str,
         answer_prompt_suffix: str,
+        query_mode: str,
+        published_certification_required: bool | None,
         task_profile: TaskFeasibilityProfile | None,
     ):
         normalized_mode = workflow_mode.strip().lower()
@@ -207,6 +218,7 @@ class KnowledgeValidationService:
                 model_provider=model_provider,
                 model_name=model_name,
                 system_prompt=system_prompt,
+                query_mode=query_mode,
             )
             marked_comment = (
                 "created by ocde knowledge api workflow service "
@@ -219,6 +231,7 @@ class KnowledgeValidationService:
                 model_provider=model_provider,
                 model_name=model_name,
                 system_prompt=system_prompt,
+                query_mode=query_mode,
             )
             marked_comment = (
                 "created by ocde knowledge validation service "
@@ -244,6 +257,7 @@ class KnowledgeValidationService:
                 marked_comment=marked_comment,
                 fallback_to_published_on_failure=fallback_to_published,
                 published_validation_user="ocde-kb-validator",
+                published_certification_required=bool(publish_workflow and published_certification_required),
             )
         )
 

@@ -62,3 +62,24 @@ def test_governor_retires_stale_unused_artifact() -> None:
     updated = ArtifactLifecycleGovernorService().apply(artifact)
 
     assert updated.lifecycle_status == ARTIFACT_LIFECYCLE_RETIRED
+
+
+def test_governor_quarantines_published_artifact_that_failed_certification() -> None:
+    artifact = WorkflowArtifactRecord(
+        record_id="cert-bad",
+        blueprint_id="knowledge-api-zh",
+        scenario="knowledge",
+        app_id="app-1",
+        app_name="Cert Bad Artifact",
+        mode="workflow",
+        validation_query="query",
+        published=True,
+        published_certified=False,
+        last_quality_score=0.93,
+        last_quality_gate_passed=True,
+    )
+
+    updated = ArtifactLifecycleGovernorService().apply(artifact)
+
+    assert updated.lifecycle_status == ARTIFACT_LIFECYCLE_QUARANTINED
+    assert "published-certification-failed" in updated.lifecycle_tags

@@ -148,6 +148,51 @@ class DraftRetryClient(FakeDifyClient):
         return super().run_draft_workflow(app_id=app_id, inputs=inputs, files=files)
 
 
+class PublishedCertificationClient(FakeDifyClient):
+    def __init__(self, *, status: str = "succeeded") -> None:
+        super().__init__()
+        self.deleted_api_key_id: str | None = None
+        self.published_user: str | None = None
+        self.status = status
+
+    def create_app_api_key(self, app_id: str) -> tuple[ProbeResult, dict[str, str]]:
+        return (
+            ProbeResult(name="create_api_key", status=ProbeStatus.OK, detail="ok"),
+            {"id": "key-cert-1", "token": "app-token-cert-1"},
+        )
+
+    def delete_app_api_key(self, app_id: str, api_key_id: str) -> ProbeResult:
+        self.deleted_api_key_id = api_key_id
+        return ProbeResult(name="delete_api_key", status=ProbeStatus.OK, detail="ok")
+
+    def run_published_workflow(
+        self,
+        *,
+        app_token: str,
+        inputs: dict[str, object],
+        user: str,
+        files: list[dict[str, object]] | None = None,
+    ) -> tuple[ProbeResult, dict[str, object]]:
+        self.published_user = user
+        if self.status == "succeeded":
+            return (
+                ProbeResult(name="published_run", status=ProbeStatus.OK, detail="ok"),
+                {
+                    "task_id": "task-published-cert-1",
+                    "workflow_run_id": "run-published-cert-1",
+                    "data": {"status": "succeeded", "outputs": {"text": "ok"}},
+                },
+            )
+        return (
+            ProbeResult(name="published_run", status=ProbeStatus.WARN, detail="published failed"),
+            {
+                "task_id": "task-published-cert-1",
+                "workflow_run_id": "run-published-cert-1",
+                "data": {"status": "failed", "error": "published failed"},
+            },
+        )
+
+
 def test_workflow_spec_from_mapping_requires_core_fields() -> None:
     spec = WorkflowSpec.from_mapping(
         {
@@ -286,3 +331,48 @@ def test_workflow_spec_normalizes_non_uuid_validation_user() -> None:
     )
 
     assert str(UUID(spec.published_validation_user)) == spec.published_validation_user
+
+
+def test_workflow_spec_service_certifies_published_runtime_after_publish() -> None:
+    client = PublishedCertificationClient()
+    service = WorkflowSpecService(client)
+    spec = WorkflowSpec.from_mapping(
+        {
+            "app_name": "Certified Workflow",
+            "validation_query": "Say hello.",
+            "graph": {"nodes": [], "edges": [], "viewport": {"x": 0, "y": 0, "zoom": 1}},
+            "features": {"retriever_resource": {"enabled": False}},
+            "publish": True,
+            "published_certification_required": True,
+        }
+    )
+
+    result = service.build_and_validate(spec)
+
+    assert result.run_status == "succeeded"
+    assert result.published is True
+    assert result.published_certified is True
+    assert client.deleted_api_key_id == "key-cert-1"
+    assert client.published_user is not None
+
+
+def test_workflow_spec_service_fails_when_published_certification_fails() -> None:
+    client = PublishedCertificationClient(status="failed")
+    service = WorkflowSpecService(client)
+    spec = WorkflowSpec.from_mapping(
+        {
+            "app_name": "Certified Workflow",
+            "validation_query": "Say hello.",
+            "graph": {"nodes": [], "edges": [], "viewport": {"x": 0, "y": 0, "zoom": 1}},
+            "features": {"retriever_resource": {"enabled": False}},
+            "publish": True,
+            "published_certification_required": True,
+        }
+    )
+
+    result = service.build_and_validate(spec)
+
+    assert result.run_status == "failed"
+    assert result.published is True
+    assert result.published_certified is False
+    assert result.published_certification_error == "published failed"

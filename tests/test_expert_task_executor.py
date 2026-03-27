@@ -12,6 +12,7 @@ from openclaw_dify_expert_agent.domain.expert import (
     TaskRouteDecision,
     WorkflowArtifactRecord,
 )
+from openclaw_dify_expert_agent.domain.feasibility import RISK_LEVEL_HIGH, TaskFeasibilityProfile
 from openclaw_dify_expert_agent.domain.models import ProbeResult, ProbeStatus
 from openclaw_dify_expert_agent.domain.quality import (
     ExpertQualityEvaluation,
@@ -86,6 +87,23 @@ class FakeReusePublishedWorkflows:
             run_source="published",
             run_status="succeeded",
             run_outputs={"text": "无法确认。"},
+        )
+
+
+class FakeCertificationPublishedWorkflows:
+    def __init__(self) -> None:
+        self.calls: list[dict[str, object]] = []
+
+    def run(self, **kwargs: object):
+        self.calls.append(kwargs)
+        return WorkflowSpecResult(
+            app_id=str(kwargs.get("app_id") or "published-app"),
+            app_name=str(kwargs.get("app_name") or "Published App"),
+            mode=str(kwargs.get("mode") or "workflow"),
+            draft_hash="",
+            run_source="published",
+            run_status="succeeded",
+            run_outputs={"text": "certified"},
         )
 
 
@@ -552,7 +570,120 @@ def test_executor_normalizes_uploaded_text_file_for_long_text_workflow(tmp_path:
 
     assert result.run_status == "succeeded"
     assert long_text_workflow.calls
+    assert long_text_workflow.calls[0]["execution_mode"] == "direct"
     assert "第一段" in long_text_workflow.calls[0]["validation_inputs"]["document_text"]
+
+
+def test_executor_passes_expanded_knowledge_query_mode_to_builder() -> None:
+    blueprint = CapabilityBlueprint(
+        blueprint_id="knowledge-api-zh",
+        title="knowledge api",
+        summary="knowledge",
+        scenario="knowledge-api",
+        build_strategy="knowledge-api",
+        required_inputs=["knowledge_source"],
+        required_capabilities=["knowledge-base", "http-service"],
+    )
+    route = TaskRouteDecision(
+        action=TASK_ROUTE_BUILD_BLUEPRINT,
+        reason="build",
+        blueprint_id="knowledge-api-zh",
+        required_capabilities=["knowledge-base", "http-service"],
+        recommended_model_profile="balanced_text",
+        confidence=1.0,
+        feasibility_profile=TaskFeasibilityProfile(
+            risk_level=RISK_LEVEL_HIGH,
+            requires_grounding=True,
+        ),
+    )
+    knowledge_validation = FakeKnowledgeValidation()
+    executor = ExpertTaskExecutorService(
+        state=FakeState(),
+        memory=FakeMemoryService(),
+        blueprints=FakeBlueprintRegistry([blueprint]),
+        router=FakeRouter(route),
+        published_workflows=FakePublishedWorkflows(),
+        publisher=FakePublisher(),
+        evaluator=FakeEvaluator([_evaluation(passed=True, score=0.92)]),
+        tuner=FakeTuner([]),
+        minimal_workflow=DummyService(),
+        http_workflow=DummyService(),
+        tool_workflow=DummyService(),
+        knowledge_validation=knowledge_validation,
+        complex_workflow=DummyService(),
+        advanced_nodes=DummyService(),
+    )
+
+    result = executor.execute(
+        ExpertTaskRequest(
+            task="Answer with grounded evidence.",
+            app_name="knowledge",
+            dataset_id="dataset-1",
+            publish_workflow=False,
+        )
+    )
+
+    assert result.run_status == "succeeded"
+    assert knowledge_validation.calls
+    assert knowledge_validation.calls[0]["query_mode"] == "expanded_query"
+
+
+def test_executor_certifies_published_workflow_before_registering_artifact() -> None:
+    blueprint = CapabilityBlueprint(
+        blueprint_id="knowledge-api-zh",
+        title="knowledge api",
+        summary="knowledge",
+        scenario="knowledge-api",
+        build_strategy="knowledge-api",
+        required_inputs=["knowledge_source"],
+        required_capabilities=["knowledge-base", "http-service"],
+    )
+    route = TaskRouteDecision(
+        action=TASK_ROUTE_BUILD_BLUEPRINT,
+        reason="build",
+        blueprint_id="knowledge-api-zh",
+        required_capabilities=["knowledge-base", "http-service"],
+        recommended_model_profile="balanced_text",
+        confidence=1.0,
+        feasibility_profile=TaskFeasibilityProfile(
+            risk_level=RISK_LEVEL_HIGH,
+        ),
+    )
+    state = FakeState()
+    knowledge_validation = FakeKnowledgeValidation()
+    published_workflows = FakeCertificationPublishedWorkflows()
+    executor = ExpertTaskExecutorService(
+        state=state,
+        memory=FakeMemoryService(),
+        blueprints=FakeBlueprintRegistry([blueprint]),
+        router=FakeRouter(route),
+        published_workflows=published_workflows,
+        publisher=FakePublisher(),
+        evaluator=FakeEvaluator([_evaluation(passed=True, score=0.92)]),
+        tuner=FakeTuner([]),
+        minimal_workflow=DummyService(),
+        http_workflow=DummyService(),
+        tool_workflow=DummyService(),
+        knowledge_validation=knowledge_validation,
+        complex_workflow=DummyService(),
+        advanced_nodes=DummyService(),
+    )
+
+    result = executor.execute(
+        ExpertTaskRequest(
+            task="Answer with evidence and keep it stable for reuse.",
+            app_name="knowledge",
+            dataset_id="dataset-1",
+            publish_workflow=True,
+        )
+    )
+
+    assert result.run_status == "succeeded"
+    assert result.workflow_result is not None
+    assert result.workflow_result.published is True
+    assert result.workflow_result.published_certified is True
+    assert published_workflows.calls
+    assert state.artifacts[0].published_certified is True
 
 
 def test_executor_reuses_long_text_artifact_with_document_text_input() -> None:

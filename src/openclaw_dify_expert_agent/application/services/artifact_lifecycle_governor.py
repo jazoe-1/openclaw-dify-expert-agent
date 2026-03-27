@@ -60,11 +60,26 @@ class ArtifactLifecycleGovernorService:
             tags.append("quality-pass")
         if artifact.last_quality_gate_passed is False:
             tags.append("quality-fail")
+        if artifact.published_certified is True:
+            tags.append("published-certified")
+        elif artifact.published_certified is False:
+            tags.append("published-certification-failed")
+        elif artifact.published:
+            tags.append("legacy-certification-missing")
 
         if not artifact.published:
             return ArtifactLifecycleAssessment(
                 status=ARTIFACT_LIFECYCLE_REVIEW,
                 reason="Artifact is not published yet and should not be reused as a stable asset.",
+                checked_at=checked_at,
+                tags=tags,
+                reuse_allowed=False,
+            )
+
+        if artifact.published_certified is False:
+            return ArtifactLifecycleAssessment(
+                status=ARTIFACT_LIFECYCLE_QUARANTINED,
+                reason="Artifact failed published-runtime certification and should not be reused.",
                 checked_at=checked_at,
                 tags=tags,
                 reuse_allowed=False,

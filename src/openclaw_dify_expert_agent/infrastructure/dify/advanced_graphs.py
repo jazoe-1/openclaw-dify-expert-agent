@@ -3,6 +3,12 @@ from __future__ import annotations
 import json
 from typing import Any
 
+from openclaw_dify_expert_agent.domain.workflow_compile import (
+    KNOWLEDGE_QUERY_MODE_EXPANDED,
+    KNOWLEDGE_QUERY_MODE_SINGLE,
+    LONG_TEXT_EXECUTION_AUTO,
+    LONG_TEXT_EXECUTION_DIRECT,
+)
 from openclaw_dify_expert_agent.infrastructure.dify.runtime_evidence_summary import (
     build_complex_runtime_evidence_code,
 )
@@ -46,7 +52,17 @@ def build_long_text_analysis_workflow_graph(
     model_name: str,
     preferred_language: str = "zh-CN",
     response_sections: list[str] | None = None,
+    execution_mode: str = LONG_TEXT_EXECUTION_AUTO,
 ) -> dict[str, Any]:
+    normalized_execution_mode = execution_mode.strip().lower() or LONG_TEXT_EXECUTION_AUTO
+    if normalized_execution_mode == LONG_TEXT_EXECUTION_DIRECT:
+        return build_direct_long_text_analysis_workflow_graph(
+            model_provider=model_provider,
+            model_name=model_name,
+            preferred_language=preferred_language,
+            response_sections=response_sections,
+        )
+
     chunk_iteration_id = "iteration_chunk_1"
     chunk_iteration_start_id = f"{chunk_iteration_id}start"
     batch_iteration_id = "iteration_batch_1"
@@ -302,7 +318,15 @@ def build_knowledge_answer_workflow_graph(
     model_provider: str,
     model_name: str,
     system_prompt: str,
+    query_mode: str = KNOWLEDGE_QUERY_MODE_SINGLE,
 ) -> dict[str, Any]:
+    if query_mode.strip().lower() == KNOWLEDGE_QUERY_MODE_EXPANDED:
+        return _build_expanded_knowledge_answer_workflow_graph(
+            dataset_id=dataset_id,
+            model_provider=model_provider,
+            model_name=model_name,
+            system_prompt=system_prompt,
+        )
     return {
         "nodes": [
             _start_node(position_x=80, position_y=180),
@@ -364,6 +388,105 @@ def build_knowledge_answer_workflow_graph(
     }
 
 
+def build_direct_long_text_analysis_workflow_graph(
+    *,
+    model_provider: str,
+    model_name: str,
+    preferred_language: str = "zh-CN",
+    response_sections: list[str] | None = None,
+) -> dict[str, Any]:
+    section_names = response_sections or ["执行摘要", "关键结论", "主要风险", "后续动作", "证据与范围"]
+    language_instruction = "默认使用简体中文。" if preferred_language.lower().startswith("zh") else ""
+    graph = {
+        "nodes": [
+            _start_node_with_variables(
+                position_x=80,
+                position_y=220,
+                variables=[
+                    {
+                        "label": "文档正文",
+                        "variable": "document_text",
+                        "type": "paragraph",
+                        "required": True,
+                        "max_length": 80000,
+                        "options": [],
+                    },
+                    {
+                        "label": "分析目标",
+                        "variable": "analysis_goal",
+                        "type": "paragraph",
+                        "required": False,
+                        "max_length": 4000,
+                        "options": [],
+                    },
+                ],
+            ),
+            _llm_node(
+                node_id="llm_final_1",
+                title="全文分析",
+                description="对可直接处理的文档做一次性结构化分析。",
+                model_provider=model_provider,
+                model_name=model_name,
+                system_prompt=(
+                    "你是企业级长文本分析节点。"
+                    "只允许基于提供的文档正文作答，不得补造事实。"
+                    f"{language_instruction}"
+                    f"请按“{'、'.join(section_names)}”输出。"
+                    "如果证据不足，请明确写出“原文未说明”或“证据不足”。"
+                ),
+                user_prompt_template=(
+                    "分析目标：\n{{#start.analysis_goal#}}\n\n"
+                    "文档正文：\n{{#start.document_text#}}"
+                ),
+                position_x=420,
+                position_y=120,
+            ),
+            _llm_node(
+                node_id="llm_review_1",
+                title="结果审校",
+                description="压缩冗余内容并保留可复用的结构。",
+                model_provider=model_provider,
+                model_name=model_name,
+                system_prompt=(
+                    "你负责审校长文本分析结果。"
+                    "删除没有证据支撑的表述，保持结构稳定、简洁、可复用。"
+                    f"{language_instruction}"
+                    f"请继续按“{'、'.join(section_names)}”输出。"
+                ),
+                user_prompt_template=(
+                    "分析目标：\n{{#start.analysis_goal#}}\n\n"
+                    "文档正文：\n{{#start.document_text#}}\n\n"
+                    "待审校草稿：\n{{#llm_final_1.text#}}"
+                ),
+                position_x=760,
+                position_y=120,
+            ),
+            _end_node(
+                node_id="end_1",
+                title="最终输出",
+                description="返回审校后的长文本分析结果。",
+                selector=["llm_review_1", "text"],
+                position_x=1080,
+                position_y=120,
+            ),
+        ],
+        "edges": [
+            _edge("start", "llm_final_1", "start", "llm"),
+            _edge("llm_final_1", "llm_review_1", "llm", "llm"),
+            _edge("llm_review_1", "end_1", "llm", "end"),
+        ],
+        "viewport": {"x": 0, "y": 0, "zoom": 0.92},
+    }
+    return apply_structured_response_packager(
+        graph=graph,
+        source_node_id="llm_review_1",
+        source_node_type="llm",
+        response_sections=section_names,
+        position_x=1320,
+        position_y=120,
+    )
+
+
 def build_tool_workflow_graph(
     *,
     provider_id: str,
@@ -406,6 +529,154 @@ def build_tool_workflow_graph(
     }
 
 
+def _build_expanded_knowledge_answer_workflow_graph(
+    *,
+    dataset_id: str,
+    model_provider: str,
+    model_name: str,
+    system_prompt: str,
+) -> dict[str, Any]:
+    return {
+        "nodes": [
+            _start_node(position_x=80, position_y=260),
+            _llm_node(
+                node_id="rewrite_query_1",
+                title="主检索查询",
+                description="保留核心事实约束的主检索问题。",
+                model_provider=model_provider,
+                model_name=model_name,
+                system_prompt=(
+                    "你负责把用户问题改写成适合知识库检索的主查询。"
+                    "输出简体中文，可补充必要英文术语。"
+                    "只输出一条查询，不要解释。"
+                ),
+                user_prompt_template="原始用户问题：\n{{#start.query#}}",
+                position_x=360,
+                position_y=20,
+            ),
+            _llm_node(
+                node_id="rewrite_query_keywords_1",
+                title="关键词扩展",
+                description="生成实体、别名、字段名导向的检索查询。",
+                model_provider=model_provider,
+                model_name=model_name,
+                system_prompt=(
+                    "你负责生成一条关键词扩展查询。"
+                    "聚焦实体名、别名、字段名、英文同义词。"
+                    "只输出一条查询，不要解释。"
+                ),
+                user_prompt_template="原始用户问题：\n{{#start.query#}}",
+                position_x=360,
+                position_y=180,
+            ),
+            _llm_node(
+                node_id="rewrite_query_followup_1",
+                title="补充检索查询",
+                description="生成覆盖风险、限制或边界条件的补充查询。",
+                model_provider=model_provider,
+                model_name=model_name,
+                system_prompt=(
+                    "你负责生成一条补充检索查询。"
+                    "聚焦风险、限制、例外情况、执行边界或前置条件。"
+                    "只输出一条查询，不要解释。"
+                ),
+                user_prompt_template="原始用户问题：\n{{#start.query#}}",
+                position_x=360,
+                position_y=340,
+            ),
+            _knowledge_retrieval_node(
+                node_id="knowledge_retrieval_primary_1",
+                dataset_id=dataset_id,
+                query_variable_selector=["rewrite_query_1", "text"],
+                position_x=700,
+                position_y=20,
+            ),
+            _knowledge_retrieval_node(
+                node_id="knowledge_retrieval_keywords_1",
+                dataset_id=dataset_id,
+                query_variable_selector=["rewrite_query_keywords_1", "text"],
+                position_x=700,
+                position_y=180,
+            ),
+            _knowledge_retrieval_node(
+                node_id="knowledge_retrieval_followup_1",
+                dataset_id=dataset_id,
+                query_variable_selector=["rewrite_query_followup_1", "text"],
+                position_x=700,
+                position_y=340,
+            ),
+            _code_node(
+                node_id="code_merge_retrieval_1",
+                title="证据合并",
+                description="合并多路检索结果并保留查询来源。",
+                code=_knowledge_retrieval_merge_code(),
+                outputs={
+                    "context": {"type": "string", "children": None},
+                    "evidence_summary": {"type": "object", "children": None},
+                },
+                variables=[
+                    {"variable": "primary_query", "value_selector": ["rewrite_query_1", "text"]},
+                    {"variable": "keyword_query", "value_selector": ["rewrite_query_keywords_1", "text"]},
+                    {"variable": "followup_query", "value_selector": ["rewrite_query_followup_1", "text"]},
+                    {
+                        "variable": "primary_result",
+                        "value_selector": ["knowledge_retrieval_primary_1", "result"],
+                    },
+                    {
+                        "variable": "keyword_result",
+                        "value_selector": ["knowledge_retrieval_keywords_1", "result"],
+                    },
+                    {
+                        "variable": "followup_result",
+                        "value_selector": ["knowledge_retrieval_followup_1", "result"],
+                    },
+                ],
+                position_x=1060,
+                position_y=180,
+            ),
+            _llm_node(
+                node_id="llm_1",
+                title="知识回答",
+                description="基于合并后的多路证据生成答案。",
+                model_provider=model_provider,
+                model_name=model_name,
+                system_prompt=system_prompt,
+                user_prompt_template=(
+                    "用户问题：\n{{#start.query#}}\n\n"
+                    "多路检索证据：\n{{#code_merge_retrieval_1.context#}}"
+                ),
+                position_x=1380,
+                position_y=180,
+            ),
+            _end_node(
+                node_id="end_1",
+                title="最终输出",
+                description="返回基于扩展检索的知识答案。",
+                selector=["llm_1", "text"],
+                position_x=1700,
+                position_y=180,
+            ),
+        ],
+        "edges": [
+            _edge("start", "rewrite_query_1", "start", "llm"),
+            _edge("start", "rewrite_query_keywords_1", "start", "llm"),
+            _edge("start", "rewrite_query_followup_1", "start", "llm"),
+            _edge("rewrite_query_1", "knowledge_retrieval_primary_1", "llm", "knowledge-retrieval"),
+            _edge("rewrite_query_keywords_1", "knowledge_retrieval_keywords_1", "llm", "knowledge-retrieval"),
+            _edge("rewrite_query_followup_1", "knowledge_retrieval_followup_1", "llm", "knowledge-retrieval"),
+            _edge("rewrite_query_1", "code_merge_retrieval_1", "llm", "code"),
+            _edge("rewrite_query_keywords_1", "code_merge_retrieval_1", "llm", "code"),
+            _edge("rewrite_query_followup_1", "code_merge_retrieval_1", "llm", "code"),
+            _edge("knowledge_retrieval_primary_1", "code_merge_retrieval_1", "knowledge-retrieval", "code"),
+            _edge("knowledge_retrieval_keywords_1", "code_merge_retrieval_1", "knowledge-retrieval", "code"),
+            _edge("knowledge_retrieval_followup_1", "code_merge_retrieval_1", "knowledge-retrieval", "code"),
+            _edge("code_merge_retrieval_1", "llm_1", "code", "llm"),
+            _edge("llm_1", "end_1", "llm", "end"),
+        ],
+        "viewport": {"x": 0, "y": 0, "zoom": 0.82},
+    }
+
+
 def build_dataset_api_retrieval_workflow_graph(
     *,
     dataset_id: str,
@@ -415,7 +686,18 @@ def build_dataset_api_retrieval_workflow_graph(
     model_provider: str,
     model_name: str,
     system_prompt: str,
+    query_mode: str = KNOWLEDGE_QUERY_MODE_SINGLE,
 ) -> dict[str, Any]:
+    if query_mode.strip().lower() == KNOWLEDGE_QUERY_MODE_EXPANDED:
+        return _build_expanded_dataset_api_retrieval_workflow_graph(
+            dataset_id=dataset_id,
+            dataset_api_key=dataset_api_key,
+            service_api_base_url=service_api_base_url,
+            retrieval_model=retrieval_model,
+            model_provider=model_provider,
+            model_name=model_name,
+            system_prompt=system_prompt,
+        )
     request_body = json.dumps(
         {
             "query": "{{#rewrite_query_1.text#}}",
@@ -673,6 +955,203 @@ def build_complex_capability_workflow_graph(
             _edge("llm_review_1", "end_1", "llm", "end"),
         ],
         "viewport": {"x": 0, "y": 0, "zoom": 0.75},
+    }
+
+
+def _build_expanded_dataset_api_retrieval_workflow_graph(
+    *,
+    dataset_id: str,
+    dataset_api_key: str,
+    service_api_base_url: str,
+    retrieval_model: dict[str, Any],
+    model_provider: str,
+    model_name: str,
+    system_prompt: str,
+) -> dict[str, Any]:
+    dataset_url = f"{service_api_base_url.rstrip('/')}/datasets/{dataset_id}/retrieve"
+    primary_request_body = json.dumps(
+        {
+            "query": "{{#rewrite_query_1.text#}}",
+            "retrieval_model": retrieval_model,
+        },
+        ensure_ascii=False,
+    )
+    keyword_request_body = json.dumps(
+        {
+            "query": "{{#rewrite_query_keywords_1.text#}}",
+            "retrieval_model": retrieval_model,
+        },
+        ensure_ascii=False,
+    )
+    followup_request_body = json.dumps(
+        {
+            "query": "{{#rewrite_query_followup_1.text#}}",
+            "retrieval_model": retrieval_model,
+        },
+        ensure_ascii=False,
+    )
+    return {
+        "nodes": [
+            _start_node(position_x=80, position_y=260),
+            _llm_node(
+                node_id="rewrite_query_1",
+                title="主检索查询",
+                description="保留核心事实约束的主检索问题。",
+                model_provider=model_provider,
+                model_name=model_name,
+                system_prompt=(
+                    "你负责把用户问题改写成适合知识库检索的主查询。"
+                    "输出简体中文，可补充必要英文术语。"
+                    "只输出一条查询，不要解释。"
+                ),
+                user_prompt_template="原始用户问题：\n{{#start.query#}}",
+                position_x=360,
+                position_y=20,
+            ),
+            _llm_node(
+                node_id="rewrite_query_keywords_1",
+                title="关键词扩展",
+                description="生成实体、别名、字段名导向的检索查询。",
+                model_provider=model_provider,
+                model_name=model_name,
+                system_prompt=(
+                    "你负责生成一条关键词扩展查询。"
+                    "聚焦实体名、别名、字段名、英文同义词。"
+                    "只输出一条查询，不要解释。"
+                ),
+                user_prompt_template="原始用户问题：\n{{#start.query#}}",
+                position_x=360,
+                position_y=180,
+            ),
+            _llm_node(
+                node_id="rewrite_query_followup_1",
+                title="补充检索查询",
+                description="生成覆盖风险、限制或边界条件的补充查询。",
+                model_provider=model_provider,
+                model_name=model_name,
+                system_prompt=(
+                    "你负责生成一条补充检索查询。"
+                    "聚焦风险、限制、例外情况、执行边界或前置条件。"
+                    "只输出一条查询，不要解释。"
+                ),
+                user_prompt_template="原始用户问题：\n{{#start.query#}}",
+                position_x=360,
+                position_y=340,
+            ),
+            _http_node(
+                node_id="http_primary_1",
+                title="主检索调用",
+                description="调用数据集检索 API 获取主查询证据。",
+                url=dataset_url,
+                method="post",
+                authorization={
+                    "type": "api-key",
+                    "config": {
+                        "type": "bearer",
+                        "api_key": dataset_api_key,
+                        "header": "",
+                    },
+                },
+                body={"type": "json", "data": [{"key": "", "type": "text", "value": primary_request_body}]},
+                position_x=700,
+                position_y=20,
+            ),
+            _http_node(
+                node_id="http_keywords_1",
+                title="关键词检索调用",
+                description="调用数据集检索 API 获取关键词扩展证据。",
+                url=dataset_url,
+                method="post",
+                authorization={
+                    "type": "api-key",
+                    "config": {
+                        "type": "bearer",
+                        "api_key": dataset_api_key,
+                        "header": "",
+                    },
+                },
+                body={"type": "json", "data": [{"key": "", "type": "text", "value": keyword_request_body}]},
+                position_x=700,
+                position_y=180,
+            ),
+            _http_node(
+                node_id="http_followup_1",
+                title="补充检索调用",
+                description="调用数据集检索 API 获取边界条件证据。",
+                url=dataset_url,
+                method="post",
+                authorization={
+                    "type": "api-key",
+                    "config": {
+                        "type": "bearer",
+                        "api_key": dataset_api_key,
+                        "header": "",
+                    },
+                },
+                body={"type": "json", "data": [{"key": "", "type": "text", "value": followup_request_body}]},
+                position_x=700,
+                position_y=340,
+            ),
+            _code_node(
+                node_id="code_merge_retrieval_1",
+                title="证据合并",
+                description="合并多路检索结果并保留查询来源。",
+                code=_knowledge_retrieval_merge_code(),
+                outputs={
+                    "context": {"type": "string", "children": None},
+                    "evidence_summary": {"type": "object", "children": None},
+                },
+                variables=[
+                    {"variable": "primary_query", "value_selector": ["rewrite_query_1", "text"]},
+                    {"variable": "keyword_query", "value_selector": ["rewrite_query_keywords_1", "text"]},
+                    {"variable": "followup_query", "value_selector": ["rewrite_query_followup_1", "text"]},
+                    {"variable": "primary_result", "value_selector": ["http_primary_1", "body"]},
+                    {"variable": "keyword_result", "value_selector": ["http_keywords_1", "body"]},
+                    {"variable": "followup_result", "value_selector": ["http_followup_1", "body"]},
+                ],
+                position_x=1060,
+                position_y=180,
+            ),
+            _llm_node(
+                node_id="llm_1",
+                title="知识回答",
+                description="基于合并后的多路 API 检索证据生成答案。",
+                model_provider=model_provider,
+                model_name=model_name,
+                system_prompt=system_prompt,
+                user_prompt_template=(
+                    "用户问题：\n{{#start.query#}}\n\n"
+                    "多路检索证据：\n{{#code_merge_retrieval_1.context#}}"
+                ),
+                position_x=1380,
+                position_y=180,
+            ),
+            _end_node(
+                node_id="end_1",
+                title="最终输出",
+                description="返回基于扩展检索的知识答案。",
+                selector=["llm_1", "text"],
+                position_x=1700,
+                position_y=180,
+            ),
+        ],
+        "edges": [
+            _edge("start", "rewrite_query_1", "start", "llm"),
+            _edge("start", "rewrite_query_keywords_1", "start", "llm"),
+            _edge("start", "rewrite_query_followup_1", "start", "llm"),
+            _edge("rewrite_query_1", "http_primary_1", "llm", "http-request"),
+            _edge("rewrite_query_keywords_1", "http_keywords_1", "llm", "http-request"),
+            _edge("rewrite_query_followup_1", "http_followup_1", "llm", "http-request"),
+            _edge("rewrite_query_1", "code_merge_retrieval_1", "llm", "code"),
+            _edge("rewrite_query_keywords_1", "code_merge_retrieval_1", "llm", "code"),
+            _edge("rewrite_query_followup_1", "code_merge_retrieval_1", "llm", "code"),
+            _edge("http_primary_1", "code_merge_retrieval_1", "http-request", "code"),
+            _edge("http_keywords_1", "code_merge_retrieval_1", "http-request", "code"),
+            _edge("http_followup_1", "code_merge_retrieval_1", "http-request", "code"),
+            _edge("code_merge_retrieval_1", "llm_1", "code", "llm"),
+            _edge("llm_1", "end_1", "llm", "end"),
+        ],
+        "viewport": {"x": 0, "y": 0, "zoom": 0.82},
     }
 
 
@@ -1249,6 +1728,74 @@ def _long_text_batching_code(*, batch_size: int, max_item_chars: int) -> str:
         "            'batch_count': len(batches),\n"
         "            'batch_size': BATCH_SIZE,\n"
         "            'document_profile': document_profile,\n"
+        "        },\n"
+        "    }\n"
+    )
+
+
+def _knowledge_retrieval_merge_code() -> str:
+    return (
+        "import json\n\n"
+        "def _to_list(value):\n"
+        "    if value is None:\n"
+        "        return []\n"
+        "    if isinstance(value, list):\n"
+        "        return value\n"
+        "    if isinstance(value, dict):\n"
+        "        for key in ('records', 'data', 'result'):\n"
+        "            candidate = value.get(key)\n"
+        "            if isinstance(candidate, list):\n"
+        "                return candidate\n"
+        "        return [value]\n"
+        "    return [value]\n\n"
+        "def _compact_text(value):\n"
+        "    if value is None:\n"
+        "        return ''\n"
+        "    if isinstance(value, str):\n"
+        "        return value.strip()\n"
+        "    return json.dumps(value, ensure_ascii=False)\n\n"
+        "def _dedupe_key(value):\n"
+        "    if isinstance(value, dict):\n"
+        "        return json.dumps(value, ensure_ascii=False, sort_keys=True)[:1200]\n"
+        "    return _compact_text(value)[:1200]\n\n"
+        "def _bucket(label, query, value):\n"
+        "    return {\n"
+        "        'label': label,\n"
+        "        'query': _compact_text(query),\n"
+        "        'items': _to_list(value),\n"
+        "    }\n\n"
+        "def main(primary_query, keyword_query, followup_query, primary_result, keyword_result, followup_result) -> dict:\n"
+        "    buckets = [\n"
+        "        _bucket('主查询', primary_query, primary_result),\n"
+        "        _bucket('关键词扩展', keyword_query, keyword_result),\n"
+        "        _bucket('补充查询', followup_query, followup_result),\n"
+        "    ]\n"
+        "    seen = set()\n"
+        "    merged_lines = []\n"
+        "    evidence_items = []\n"
+        "    for bucket in buckets:\n"
+        "        for item in bucket['items']:\n"
+        "            key = _dedupe_key(item)\n"
+        "            if key in seen:\n"
+        "                continue\n"
+        "            seen.add(key)\n"
+        "            merged_lines.append(\n"
+        "                f\"[{bucket['label']}] 查询: {bucket['query']}\\n{_compact_text(item)}\"\n"
+        "            )\n"
+        "            evidence_items.append(\n"
+        "                {\n"
+        "                    'source': bucket['label'],\n"
+        "                    'query': bucket['query'],\n"
+        "                    'preview': _compact_text(item)[:1200],\n"
+        "                }\n"
+        "            )\n"
+        "    context = '\\n\\n'.join(merged_lines) if merged_lines else '未检索到可用证据。'\n"
+        "    return {\n"
+        "        'context': context,\n"
+        "        'evidence_summary': {\n"
+        "            'query_count': len(buckets),\n"
+        "            'evidence_count': len(evidence_items),\n"
+        "            'items': evidence_items[:12],\n"
         "        },\n"
         "    }\n"
     )

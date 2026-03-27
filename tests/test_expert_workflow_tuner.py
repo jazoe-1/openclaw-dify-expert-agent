@@ -337,3 +337,77 @@ def test_tuner_prefers_sanitized_openclaw_advice_when_available() -> None:
     assert plan.target_blueprint_id == "advanced-node-suite-zh"
     assert plan.request_overrides["model_profile"] == "default"
     assert "forbidden_field" not in plan.request_overrides
+
+
+def test_tuner_expands_knowledge_queries_before_model_escalation() -> None:
+    tuner = ExpertWorkflowTunerService()
+
+    plan = tuner.plan_next_attempt(
+        request=ExpertTaskRequest(
+            task="Answer with grounded evidence.",
+            app_name="knowledge",
+            dataset_id="dataset-1",
+            knowledge_query_mode="",
+        ),
+        blueprint=CapabilityBlueprint(
+            blueprint_id="knowledge-api-zh",
+            title="knowledge",
+            summary="knowledge",
+            scenario="knowledge-api",
+            build_strategy="knowledge-api",
+        ),
+        evaluation=ExpertQualityEvaluation(
+            score=0.44,
+            threshold=0.72,
+            passed=False,
+            summary="failed",
+            signals=[
+                QualitySignal("workflow_execution", 1.0, 0.35, True, "ok"),
+                QualitySignal("output_presence", 1.0, 0.15, True, "ok"),
+                QualitySignal("task_alignment", 0.2, 0.15, False, "task"),
+                QualitySignal("scenario_alignment", 0.2, 0.20, False, "scenario"),
+                QualitySignal("grounding_evidence", 0.0, 0.12, False, "grounding"),
+            ],
+        ),
+        prior_attempts=[],
+    )
+
+    assert plan is not None
+    assert plan.strategy == "expand_knowledge_queries"
+    assert plan.request_overrides["knowledge_query_mode"] == "expanded_query"
+
+
+def test_tuner_switches_long_text_to_chunked_mode_when_direct_mode_fails() -> None:
+    tuner = ExpertWorkflowTunerService()
+
+    plan = tuner.plan_next_attempt(
+        request=ExpertTaskRequest(
+            task="Analyze the uploaded long document.",
+            app_name="long-text",
+            long_text_execution_mode="direct",
+        ),
+        blueprint=CapabilityBlueprint(
+            blueprint_id="long-text-analysis-zh",
+            title="long-text",
+            summary="long-text",
+            scenario="long-text-analysis",
+            build_strategy="long-text-analysis",
+        ),
+        evaluation=ExpertQualityEvaluation(
+            score=0.40,
+            threshold=0.72,
+            passed=False,
+            summary="failed",
+            signals=[
+                QualitySignal("workflow_execution", 1.0, 0.35, True, "ok"),
+                QualitySignal("output_presence", 1.0, 0.15, True, "ok"),
+                QualitySignal("task_alignment", 0.2, 0.15, False, "task"),
+                QualitySignal("scenario_alignment", 0.2, 0.20, False, "scenario"),
+            ],
+        ),
+        prior_attempts=[],
+    )
+
+    assert plan is not None
+    assert plan.strategy == "switch_long_text_execution_mode:chunked_reduce"
+    assert plan.request_overrides["long_text_execution_mode"] == "chunked_reduce"

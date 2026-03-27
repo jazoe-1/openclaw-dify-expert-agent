@@ -166,6 +166,9 @@ class WorkflowArtifactRecord:
     external_service_urls: list[str] = field(default_factory=list)
     published: bool = False
     published_at: int | str | None = None
+    published_certified: bool | None = None
+    published_certified_at: int | str | None = None
+    published_certification_error: str | None = None
     created_at: str = ""
     updated_at: str = ""
     last_run_status: str | None = None
@@ -214,6 +217,15 @@ class WorkflowArtifactRecord:
             ],
             published=bool(payload.get("published", False)),
             published_at=payload.get("published_at"),
+            published_certified=(
+                bool(payload["published_certified"]) if payload.get("published_certified") is not None else None
+            ),
+            published_certified_at=payload.get("published_certified_at"),
+            published_certification_error=(
+                str(payload["published_certification_error"]).strip()
+                if payload.get("published_certification_error")
+                else None
+            ),
             created_at=str(payload.get("created_at") or "").strip(),
             updated_at=str(payload.get("updated_at") or "").strip(),
             last_run_status=(str(payload["last_run_status"]).strip() if payload.get("last_run_status") else None),
@@ -272,6 +284,9 @@ class WorkflowArtifactRecord:
             "external_service_urls": self.external_service_urls,
             "published": self.published,
             "published_at": self.published_at,
+            "published_certified": self.published_certified,
+            "published_certified_at": self.published_certified_at,
+            "published_certification_error": self.published_certification_error,
             "created_at": self.created_at,
             "updated_at": self.updated_at,
             "last_run_status": self.last_run_status,
@@ -394,6 +409,9 @@ class ExpertTaskRequest:
     response_sections: list[str] = field(default_factory=list)
     quality_prompt_suffix: str = ""
     knowledge_retrieval_model: dict[str, Any] = field(default_factory=dict)
+    long_text_execution_mode: str = ""
+    knowledge_query_mode: str = ""
+    published_certification_required: bool | None = None
     synthesize_http_response: bool = True
     synthesize_tool_response: bool = True
     minimal_system_prompt_override: str | None = None

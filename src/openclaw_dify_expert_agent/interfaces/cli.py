@@ -329,6 +329,9 @@ def _workflow_result_payload(result) -> dict[str, object]:
         "run_error": result.run_error,
         "published": result.published,
         "published_at": result.published_at,
+        "published_certified": result.published_certified,
+        "published_certified_at": result.published_certified_at,
+        "published_certification_error": result.published_certification_error,
     }
 
 
@@ -337,6 +340,17 @@ def _runtime_files_from_paths(paths: list[Path] | None) -> list[RuntimeFileRefer
     for path in paths or []:
         items.append(RuntimeFileReference(path=str(path)))
     return items
+
+
+def _published_certification_flag(mode: str) -> bool | None:
+    normalized = mode.strip().lower()
+    if not normalized or normalized == "auto":
+        return None
+    if normalized in {"required", "true", "enabled", "on"}:
+        return True
+    if normalized in {"disabled", "false", "off"}:
+        return False
+    raise typer.BadParameter("published certification mode must be one of: auto, required, disabled.")
 
 
 @app.command()
@@ -824,6 +838,12 @@ def run_expert_task(
         help="Path to a JSON file containing tool parameters. Takes precedence over --tool-parameters-json.",
     ),
     preferred_language: str = typer.Option("zh-CN", help="Preferred output language, for example zh-CN or en-US."),
+    long_text_execution_mode: str = typer.Option("", help="Optional long-text execution mode: direct or chunked_reduce."),
+    knowledge_query_mode: str = typer.Option("", help="Optional knowledge query mode: single_query or expanded_query."),
+    published_certification_mode: str = typer.Option(
+        "auto",
+        help="Published certification mode: auto, required, or disabled.",
+    ),
     quality_threshold: float = typer.Option(0.72, help="Quality gate threshold between 0 and 1."),
     max_tuning_rounds: int = typer.Option(3, help="Maximum auto-tuning rounds after the initial build."),
     auto_tune: bool = typer.Option(True, help="Automatically tune and retry when the quality gate fails."),
@@ -864,6 +884,9 @@ def run_expert_task(
             tool_description=tool_description,
             tool_parameters=tool_parameters,
             preferred_language=preferred_language.strip() or "zh-CN",
+            long_text_execution_mode=long_text_execution_mode.strip().lower(),
+            knowledge_query_mode=knowledge_query_mode.strip().lower(),
+            published_certification_required=_published_certification_flag(published_certification_mode),
             quality_threshold=max(0.0, min(1.0, quality_threshold)),
             max_tuning_rounds=max(0, max_tuning_rounds),
             auto_tune=auto_tune,

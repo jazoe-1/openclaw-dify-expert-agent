@@ -106,6 +106,35 @@ class WorkflowSpecService:
             result.published = True
             result.published_at = (publish_data or {}).get("created_at")
 
+        if result.run_status == "succeeded" and spec.publish and spec.published_certification_required:
+            if result.run_source == "published" and result.published:
+                result.published_certified = True
+                result.published_certified_at = result.published_at
+                result.published_certification_error = None
+            else:
+                certified_result = self._run_published_validation(
+                    app_id=app_id,
+                    app_name=app_name,
+                    mode=mode,
+                    draft_hash=draft_hash,
+                    validation_inputs=spec.resolved_validation_inputs(),
+                    validation_files=spec.resolved_validation_files(),
+                    marked_name=spec.marked_name,
+                    marked_comment=spec.marked_comment,
+                    validation_user=spec.published_validation_user,
+                    publish_if_needed=False,
+                    published_at=result.published_at,
+                )
+                result.published_certified = certified_result.run_status == "succeeded"
+                result.published_certified_at = result.published_at if result.published_certified else None
+                result.published_certification_error = None if result.published_certified else certified_result.run_error
+                if certified_result.run_status != "succeeded":
+                    result.run_status = "failed"
+                    result.run_error = self._combine_validation_errors(
+                        draft_error=result.run_error,
+                        published_error=certified_result.run_error,
+                    )
+
         return result
 
     def _run_draft_validation(
@@ -167,24 +196,28 @@ class WorkflowSpecService:
         marked_name: str,
         marked_comment: str,
         validation_user: str,
+        publish_if_needed: bool = True,
+        published_at: int | str | None = None,
     ) -> WorkflowSpecResult:
-        publish_probe, publish_data = self._dify.publish_workflow(
-            app_id=app_id,
-            marked_name=marked_name,
-            marked_comment=marked_comment,
-        )
-        if publish_probe.status == ProbeStatus.ERROR:
-            return WorkflowSpecResult(
+        normalized_published_at = published_at
+        if publish_if_needed:
+            publish_probe, publish_data = self._dify.publish_workflow(
                 app_id=app_id,
-                app_name=app_name,
-                mode=mode,
-                draft_hash=draft_hash,
-                run_source="published",
-                run_status="failed",
-                run_error=publish_probe.detail,
+                marked_name=marked_name,
+                marked_comment=marked_comment,
             )
+            if publish_probe.status == ProbeStatus.ERROR:
+                return WorkflowSpecResult(
+                    app_id=app_id,
+                    app_name=app_name,
+                    mode=mode,
+                    draft_hash=draft_hash,
+                    run_source="published",
+                    run_status="failed",
+                    run_error=publish_probe.detail,
+                )
+            normalized_published_at = (publish_data or {}).get("created_at")
 
-        published_at = (publish_data or {}).get("created_at")
         api_key_probe, api_key = self._dify.create_app_api_key(app_id)
         if api_key_probe.status == ProbeStatus.ERROR or api_key is None:
             return WorkflowSpecResult(
@@ -196,7 +229,7 @@ class WorkflowSpecService:
                 run_status="failed",
                 run_error=api_key_probe.detail,
                 published=True,
-                published_at=published_at,
+                published_at=normalized_published_at,
             )
 
         api_key_id = api_key.get("id")
@@ -211,7 +244,7 @@ class WorkflowSpecService:
                 run_status="failed",
                 run_error="App API key response did not include an id.",
                 published=True,
-                published_at=published_at,
+                published_at=normalized_published_at,
             )
         if not isinstance(app_token, str) or not app_token.strip():
             self._dify.delete_app_api_key(app_id, api_key_id)
@@ -224,7 +257,7 @@ class WorkflowSpecService:
                 run_status="failed",
                 run_error="App API key response did not include a token.",
                 published=True,
-                published_at=published_at,
+                published_at=normalized_published_at,
             )
 
         try:
@@ -252,6 +285,8 @@ class WorkflowSpecService:
 
         raw_payload = payload or {}
         data = raw_payload.get("data") if isinstance(raw_payload.get("data"), dict) else {}
+        run_status = data.get("status") or ("failed" if run_probe.status == ProbeStatus.ERROR else None)
+        run_error = data.get("error") or (None if run_probe.status != ProbeStatus.ERROR else run_probe.detail)
         return WorkflowSpecResult(
             app_id=app_id,
             app_name=app_name,
@@ -260,11 +295,14 @@ class WorkflowSpecService:
             workflow_run_id=raw_payload.get("workflow_run_id"),
             task_id=raw_payload.get("task_id"),
             run_source="published",
-            run_status=data.get("status") or ("failed" if run_probe.status == ProbeStatus.ERROR else None),
+            run_status=run_status,
             run_outputs=data.get("outputs") or {},
-            run_error=data.get("error") or (None if run_probe.status != ProbeStatus.ERROR else run_probe.detail),
+            run_error=run_error,
             published=True,
-            published_at=published_at,
+            published_at=normalized_published_at,
+            published_certified=run_status == "succeeded",
+            published_certified_at=normalized_published_at if run_status == "succeeded" else None,
+            published_certification_error=None if run_status == "succeeded" else run_error,
         )
 
     @staticmethod

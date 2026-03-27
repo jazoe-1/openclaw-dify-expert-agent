@@ -26,6 +26,7 @@ class WorkflowSpec:
     conversation_variables: list[dict[str, Any]] = field(default_factory=list)
     fallback_to_published_on_failure: bool = False
     published_validation_user: str = DEFAULT_PUBLISHED_VALIDATION_USER_ID
+    published_certification_required: bool = False
 
     def __post_init__(self) -> None:
         self.app_name = self.app_name.strip()
@@ -106,6 +107,7 @@ class WorkflowSpec:
             "published_validation_user",
             DEFAULT_PUBLISHED_VALIDATION_USER_ID,
         )
+        published_certification_required = payload.get("published_certification_required", False)
 
         if not isinstance(description, str):
             raise ValueError("spec.description must be a string.")
@@ -119,6 +121,8 @@ class WorkflowSpec:
             raise ValueError("spec.fallback_to_published_on_failure must be a boolean.")
         if not isinstance(published_validation_user, str):
             raise ValueError("spec.published_validation_user must be a string.")
+        if not isinstance(published_certification_required, bool):
+            raise ValueError("spec.published_certification_required must be a boolean.")
 
         return cls(
             app_name=app_name.strip(),
@@ -136,6 +140,7 @@ class WorkflowSpec:
             conversation_variables=conversation_variables,
             fallback_to_published_on_failure=fallback_to_published_on_failure,
             published_validation_user=published_validation_user,
+            published_certification_required=published_certification_required,
         )
 
 
@@ -153,3 +158,6 @@ class WorkflowSpecResult:
     run_error: str | None = None
     published: bool = False
     published_at: int | str | None = None
+    published_certified: bool | None = None
+    published_certified_at: int | str | None = None
+    published_certification_error: str | None = None
