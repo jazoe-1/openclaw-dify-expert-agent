@@ -1,5 +1,7 @@
 # OpenClaw Dify Expert Agent
 
+[简体中文](./README.md) | [English](./README.en.md)
+
 OpenClaw Dify Expert Agent 是一个面向 OpenClaw 的特化能力层，用来把“探索一次，多次复用”落到真实的 Dify 工作流构建、验证、发布和复用上。
 
 它的目标不是帮你手写 DSL，而是让 OpenClaw 直接基于真实 Dify 能力面进行规划与执行：
