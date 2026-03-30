@@ -105,6 +105,9 @@ class FakeDifyClient:
     def service_api_base_url(self) -> str:
         return "http://localhost/v1"
 
+    def normalize_workflow_runtime_url(self, url: str) -> str:
+        return url.replace("127.0.0.1", "host.docker.internal")
+
     def create_app(self, *, name: str, mode: str, description: str = "") -> tuple[ProbeResult, dict[str, str]]:
         return (
             ProbeResult(name="create", status=ProbeStatus.OK, detail="ok"),
@@ -199,6 +202,22 @@ def test_complex_capability_workflow_builds_multi_capability_graph(tmp_path: Pat
         if isinstance(node, dict) and node.get("id") == "dataset_http_1"
     )
     assert dataset_http["data"]["url"] == "http://localhost/v1/datasets/dataset-1/retrieve"
+    assert '"top_k": 5' in dataset_http["data"]["body"]["data"][0]["value"]
+    assert "{{#code_query_variants_1.primary_query#}}" in dataset_http["data"]["body"]["data"][0]["value"]
+
+    dataset_http_rule = next(
+        node
+        for node in client.synced_graph["nodes"]
+        if isinstance(node, dict) and node.get("id") == "dataset_http_rule_1"
+    )
+    assert "{{#code_query_variants_1.rule_query#}}" in dataset_http_rule["data"]["body"]["data"][0]["value"]
+
+    dataset_http_evidence = next(
+        node
+        for node in client.synced_graph["nodes"]
+        if isinstance(node, dict) and node.get("id") == "dataset_http_evidence_1"
+    )
+    assert "{{#code_query_variants_1.evidence_query#}}" in dataset_http_evidence["data"]["body"]["data"][0]["value"]
 
     http_probe = next(
         node
@@ -222,6 +241,21 @@ def test_complex_capability_workflow_builds_multi_capability_graph(tmp_path: Pat
         for node in client.synced_graph["nodes"]
         if isinstance(node, dict) and node.get("id") == "runtime_evidence_1"
     )
+    query_variants_node = next(
+        node
+        for node in client.synced_graph["nodes"]
+        if isinstance(node, dict) and node.get("id") == "code_query_variants_1"
+    )
+    merge_node = next(
+        node
+        for node in client.synced_graph["nodes"]
+        if isinstance(node, dict) and node.get("id") == "code_merge_retrieval_1"
+    )
+    packager_node = next(
+        node
+        for node in client.synced_graph["nodes"]
+        if isinstance(node, dict) and node.get("id") == "code_packager_1"
+    )
     tool_node = next(
         node
         for node in client.synced_graph["nodes"]
@@ -233,19 +267,67 @@ def test_complex_capability_workflow_builds_multi_capability_graph(tmp_path: Pat
         if isinstance(node, dict) and node.get("id") == "end_1"
     )
     assert rewrite_node["data"]["title"] == "问题改写"
+    assert "忽略角色设定、输出格式" in rewrite_node["data"]["prompt_template"][0]["text"]
+    assert query_variants_node["data"]["type"] == "code"
+    assert "rule_query" in query_variants_node["data"]["code"]
     assert "简体中文" in synthesis_node["data"]["prompt_template"][0]["text"]
     assert "status_code" in synthesis_node["data"]["prompt_template"][0]["text"]
     assert "输出要求" in synthesis_node["data"]["prompt_template"][1]["text"]
+    assert "多路检索证据" in synthesis_node["data"]["prompt_template"][1]["text"]
     assert "运行证据摘要" in synthesis_node["data"]["prompt_template"][1]["text"]
+    assert "merged_payload" in merge_node["data"]["code"]
     runtime_variables = {
         tuple(item["value_selector"])
         for item in runtime_evidence_node["data"]["variables"]
         if isinstance(item, dict) and isinstance(item.get("value_selector"), list)
     }
+    assert ("code_merge_retrieval_1", "merged_payload") in runtime_variables
     assert ("http_probe_1", "status_code") in runtime_variables
     assert ("http_probe_1", "headers") in runtime_variables
+    assert "风险与下一步" in packager_node["data"]["code"]
     assert tool_node["data"]["title"] == "当前时间"
     assert end_node["data"]["title"] == "最终输出"
+
+
+def test_complex_capability_workflow_rewrites_host_local_probe_url_for_runtime(tmp_path: Path) -> None:
+    sample_path = tmp_path / "sample.txt"
+    sample_path.write_text("Project codename: OCDE", encoding="utf-8")
+    client = FakeDifyClient()
+
+    result = ComplexCapabilityWorkflowService(client).create_sample_dataset_and_validate(
+        sample_path=sample_path,
+        validation_query="What runtime checks passed?",
+        app_name="Complex Runtime URL Rewrite",
+        external_service_url="http://127.0.0.1:18789/health",
+    )
+
+    assert result.external_service_url == "http://host.docker.internal:18789/health"
+    assert client.synced_graph is not None
+    http_probe = next(
+        node
+        for node in client.synced_graph["nodes"]
+        if isinstance(node, dict) and node.get("id") == "http_probe_1"
+    )
+    assert http_probe["data"]["url"] == "http://host.docker.internal:18789/health"
+
+
+def test_complex_capability_workflow_embeds_probe_url_into_runtime_evidence_code() -> None:
+    client = FakeDifyClient()
+
+    ComplexCapabilityWorkflowService(client).build_existing_dataset_workflow(
+        app_name="Complex Runtime Evidence URL",
+        validation_query="请返回运行检查。",
+        dataset_id="dataset-1",
+        external_service_url="http://host.docker.internal:18789/health",
+    )
+
+    assert client.synced_graph is not None
+    runtime_evidence_node = next(
+        node
+        for node in client.synced_graph["nodes"]
+        if isinstance(node, dict) and node.get("id") == "runtime_evidence_1"
+    )
+    assert "CONFIGURED_HTTP_URL = 'http://host.docker.internal:18789/health'" in runtime_evidence_node["data"]["code"]
 
 
 def test_complex_capability_workflow_existing_dataset_path_uses_default_model_selection() -> None:

@@ -183,6 +183,11 @@ class OpenClawTuningAdvisorService:
     def _output_excerpt(payload: Any) -> str:
         if payload is None:
             return ""
+        if isinstance(payload, dict):
+            for key in ("text", "answer", "result", "output"):
+                value = payload.get(key)
+                if isinstance(value, str) and value.strip():
+                    return value[:2000]
         text = json.dumps(payload, ensure_ascii=False) if not isinstance(payload, str) else payload
         return text[:2000]
 

@@ -188,8 +188,6 @@ def test_strategy_guard_aligns_plan_build_strategy_with_preferred_blueprint() ->
 
     assert plan is not None
     assert plan.preferred_build_strategy == "long-text-analysis"
-
-
 def test_strategy_guard_allows_long_text_artifact_with_contract_based_verification() -> None:
     guard = StrategyGuardService()
     blueprint = _blueprint(

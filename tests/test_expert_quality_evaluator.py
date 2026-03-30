@@ -65,6 +65,33 @@ class FakePlannerLikeOpenClawClient:
         )
 
 
+class FakeRebindFalseNegativeOpenClawClient:
+    def run_agent_json(self, **_: object) -> tuple[ProbeResult, dict[str, object]]:
+        return (
+            ProbeResult(name="openclaw.agent", status=ProbeStatus.OK, detail="ok"),
+            {
+                "status": "ok",
+                "result": {
+                    "payloads": [
+                        {
+                            "text": (
+                                '{"score": 0.70, "passed": false, '
+                                '"summary": "route_reason indicates dataset rebinding before execution, so reuse is unsafe.", '
+                                '"issues": ['
+                                '"route_reason mentions dataset rebinding before execution.", '
+                                '"知识库绑定需要重新绑定。", '
+                                '"知识源选择不一致。"], '
+                                '"recommended_actions": ['
+                                '"Repair the dataset binding before reuse.", '
+                                '"Validate the knowledge source selection."]}'
+                            )
+                        }
+                    ]
+                },
+            },
+        )
+
+
 def _knowledge_blueprint() -> CapabilityBlueprint:
     return CapabilityBlueprint(
         blueprint_id="knowledge-native-zh",
@@ -291,7 +318,7 @@ def test_quality_evaluator_blocks_complex_build_without_capability_evidence() ->
 
     signal_map = {item.name: item for item in evaluation.signals}
     assert evaluation.passed is False
-    assert signal_map["scenario_alignment"].passed is True
+    assert signal_map["scenario_alignment"].passed is False
     assert signal_map["complex_capability_evidence"].passed is False
     assert "HTTP 检查" in signal_map["complex_capability_evidence"].detail
 
@@ -696,6 +723,61 @@ def test_quality_evaluator_flags_planner_payload_as_off_task_review() -> None:
     assert "planner-style fields" in review.error
 
 
+def test_quality_evaluator_ignores_expected_dataset_rebinding_for_uploaded_sample_reuse() -> None:
+    service = ExpertQualityEvaluatorService(openclaw=FakeRebindFalseNegativeOpenClawClient())
+
+    evaluation = service.evaluate(
+        request=ExpertTaskRequest(
+            task="请基于知识库用简体中文回答项目代号，并保证结果对中文用户友好。",
+            app_name="knowledge",
+            validation_query="请用简体中文回答：这个项目的代号是什么？",
+            sample_path="runtime/samples/reuse-sample-zh.txt",
+        ),
+        route=TaskRouteDecision(
+            action=TASK_ROUTE_BUILD_BLUEPRINT,
+            reason=(
+                "Reusable workflow matched the task, but the uploaded knowledge source "
+                "requires dataset rebinding before execution."
+            ),
+            blueprint_id="knowledge-api-zh",
+            artifact_record_id="artifact-1",
+            required_capabilities=["knowledge-base", "http-service"],
+            recommended_model_profile="small_text",
+            confidence=1.0,
+            feasibility_profile=TaskFeasibilityProfile(
+                requires_grounding=True,
+                pure_llm_path_allowed=False,
+            ),
+        ),
+        blueprint=CapabilityBlueprint(
+            blueprint_id="knowledge-api-zh",
+            title="knowledge",
+            summary="knowledge",
+            scenario="knowledge-api",
+            build_strategy="knowledge-api",
+            required_capabilities=["knowledge-base", "http-service"],
+        ),
+        workflow_result=WorkflowSpecResult(
+            app_id="app-1",
+            app_name="knowledge",
+            mode="workflow",
+            draft_hash="draft-1",
+            run_status="succeeded",
+            run_outputs={
+                "text": (
+                    "根据知识库[reuse-sample-zh.txt, segment_id: 123]检索到的信息，"
+                    "该项目的代号为“FALCON”。"
+                )
+            },
+        ),
+    )
+
+    assert evaluation.passed is True
+    assert evaluation.openclaw_review is not None
+    assert evaluation.openclaw_review.passed is True
+    assert evaluation.openclaw_review.metadata["normalized_rebind_reuse"] is True
+
+
 def test_quality_evaluator_deduplicates_structured_payload_when_text_matches_json() -> None:
     service = ExpertQualityEvaluatorService()
     output_text = service._extract_output_text(
@@ -712,3 +794,25 @@ def test_quality_evaluator_deduplicates_structured_payload_when_text_matches_jso
 
     assert output_text.count("知识库命中") == 1
     assert output_text.count("状态码 200") == 1
+
+
+def test_quality_evaluator_prefers_canonical_text_over_structured_output_mirror() -> None:
+    service = ExpertQualityEvaluatorService()
+    output_text = service._extract_output_text(
+        {
+            "text": (
+                "**结论**\n可以开放。\n\n"
+                "**证据**\n规则 4 说明时间窗口和 HTTP 200 都通过即可开放。\n\n"
+                "**运行检查**\n北京时间为 2026-03-30 19:28:00，HTTP 状态码 200。"
+            ),
+            "structured_output": {
+                "结论": "可以开放。",
+                "证据": "规则 4 说明时间窗口和 HTTP 200 都通过即可开放。",
+                "运行检查": "北京时间为 2026-03-30 19:28:00，HTTP 状态码 200。",
+            },
+        }
+    )
+
+    assert output_text.count("**结论**") == 1
+    assert output_text.count("规则 4") == 1
+    assert output_text.count("HTTP 状态码 200") == 1

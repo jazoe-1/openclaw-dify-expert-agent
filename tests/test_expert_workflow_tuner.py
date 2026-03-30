@@ -116,7 +116,7 @@ def test_tuner_enforces_complex_sections_before_model_escalation() -> None:
 
     assert plan is not None
     assert plan.strategy == "enforce_complex_sections"
-    assert plan.request_overrides["response_sections"] == ["结论", "证据", "运行检查"]
+    assert plan.request_overrides["response_sections"] == ["结论", "证据", "运行检查", "风险与下一步"]
 
 
 def test_tuner_escalates_model_profile_when_no_other_fix_applies() -> None:
@@ -166,7 +166,7 @@ def test_tuner_fixes_structured_output_before_model_escalation() -> None:
 
     assert plan is not None
     assert plan.strategy == "enforce_json_structured_output"
-    assert plan.request_overrides["response_sections"] == ["结论", "证据", "运行检查"]
+    assert plan.request_overrides["response_sections"] == ["结论", "证据", "运行检查", "风险与下一步"]
     assert "quality_prompt_suffix" in plan.request_overrides
 
 
@@ -246,6 +246,85 @@ def test_tuner_upgrades_blueprint_when_contract_evidence_fails() -> None:
     assert plan is not None
     assert plan.target_blueprint_id == "advanced-node-suite-zh"
     assert plan.strategy == "upgrade_blueprint:advanced-node-suite-zh"
+
+
+def test_tuner_does_not_downgrade_explicit_advanced_node_tasks() -> None:
+    tuner = ExpertWorkflowTunerService()
+
+    plan = tuner.plan_next_attempt(
+        request=ExpertTaskRequest(
+            task="请构建一个包含知识库、迭代和循环等高级节点的工作流。",
+            app_name="workflow",
+            sample_path="sample.txt",
+            model_profile="small_text",
+        ),
+        blueprint=CapabilityBlueprint(
+            blueprint_id="advanced-node-suite-zh",
+            title="advanced",
+            summary="advanced",
+            scenario="advanced-suite",
+            build_strategy="advanced-suite",
+            required_inputs=["knowledge_source"],
+            required_capabilities=["knowledge-base", "iteration", "loop"],
+        ),
+        evaluation=ExpertQualityEvaluation(
+            score=0.61,
+            threshold=0.72,
+            passed=False,
+            summary="failed",
+            signals=[
+                QualitySignal("workflow_execution", 1.0, 0.35, True, "ok"),
+                QualitySignal("output_presence", 1.0, 0.15, True, "ok"),
+                QualitySignal("language_alignment", 1.0, 0.15, True, "lang"),
+                QualitySignal("task_alignment", 0.6, 0.15, True, "task"),
+                QualitySignal("scenario_alignment", 1.0, 0.2, True, "scenario"),
+                QualitySignal("grounding_evidence", 0.0, 0.12, False, "grounding"),
+            ],
+        ),
+        prior_attempts=[],
+        route=TaskRouteDecision(
+            action=TASK_ROUTE_BUILD_BLUEPRINT,
+            reason="build",
+            blueprint_id="advanced-node-suite-zh",
+            required_capabilities=["knowledge-base", "iteration", "loop"],
+            recommended_model_profile="balanced_text",
+            feasibility_profile=TaskFeasibilityProfile(
+                requires_grounding=True,
+                requires_iteration=True,
+            ),
+        ),
+        workflow_result=WorkflowSpecResult(
+            app_id="app-1",
+            app_name="workflow",
+            mode="workflow",
+            draft_hash="draft-1",
+            run_status="succeeded",
+            run_outputs={"text": "insufficient evidence"},
+        ),
+        available_blueprints=[
+            CapabilityBlueprint(
+                blueprint_id="knowledge-api-zh",
+                title="knowledge",
+                summary="knowledge",
+                scenario="knowledge-api",
+                build_strategy="knowledge-api",
+                required_inputs=["knowledge_source"],
+            ),
+            CapabilityBlueprint(
+                blueprint_id="advanced-node-suite-zh",
+                title="advanced",
+                summary="advanced",
+                scenario="advanced-suite",
+                build_strategy="advanced-suite",
+                required_inputs=["knowledge_source"],
+                required_capabilities=["knowledge-base", "iteration", "loop"],
+            ),
+        ],
+    )
+
+    assert plan is not None
+    assert plan.target_blueprint_id is None
+    assert plan.strategy == "switch_model_profile:balanced_text"
 
 
 def test_tuner_prefers_sanitized_openclaw_advice_when_available() -> None:

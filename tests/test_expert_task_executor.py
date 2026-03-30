@@ -19,7 +19,16 @@ from openclaw_dify_expert_agent.domain.quality import (
     QualitySignal,
     WorkflowTuningPlan,
 )
-from openclaw_dify_expert_agent.domain.runtime_inputs import RuntimeFileReference, WorkflowInputContract
+from openclaw_dify_expert_agent.domain.advanced_validation import (
+    AdvancedNodeValidationSuiteResult,
+    KnowledgeValidationResult,
+    NamedWorkflowValidationResult,
+)
+from openclaw_dify_expert_agent.domain.runtime_inputs import (
+    RUNTIME_FILE_MODE_DATASET_BOUND,
+    RuntimeFileReference,
+    WorkflowInputContract,
+)
 from openclaw_dify_expert_agent.domain.workflow import MinimalWorkflowResult
 from openclaw_dify_expert_agent.domain.workflow_spec import WorkflowSpecResult
 
@@ -183,6 +192,31 @@ class FakeKnowledgeValidation:
                 run_status="succeeded",
                 run_outputs={"text": "项目代号是 OCDE。"},
             )
+        )
+
+
+    def create_sample_dataset_and_validate(self, **kwargs):
+        self.calls.append(kwargs)
+        workflow_result = _to_spec_result(
+            MinimalWorkflowResult(
+                app_id="rebuilt-sample-app",
+                app_name="Rebuilt Sample Knowledge",
+                mode="workflow",
+                model_provider="provider",
+                model_name="model",
+                draft_hash="draft-sample-rebuild",
+                run_status="succeeded",
+                run_outputs={"text": "OCDE"},
+            )
+        )
+        return KnowledgeValidationResult(
+            dataset_id="dataset-from-sample",
+            dataset_name="sample",
+            document_id="document-from-sample",
+            document_name="sample.txt",
+            indexing_status="completed",
+            query=str(kwargs.get("validation_query") or ""),
+            workflow_result=workflow_result,
         )
 
 
@@ -753,3 +787,62 @@ def test_executor_reuses_long_text_artifact_with_document_text_input() -> None:
     assert result.run_status == "succeeded"
     assert published_workflows.calls
     assert published_workflows.calls[0]["inputs"]["document_text"] == "这是新的文档正文。"
+
+
+def test_combine_suite_result_produces_clean_advanced_node_summary() -> None:
+    suite = AdvancedNodeValidationSuiteResult(
+        iteration_workflow=NamedWorkflowValidationResult(
+            scenario="iteration",
+            workflow_result=WorkflowSpecResult(
+                app_id="iter-app",
+                app_name="iter",
+                mode="workflow",
+                draft_hash="draft-iter",
+                run_status="succeeded",
+                run_outputs={"items": ["迭代项：1", "迭代项：2", "迭代项：3"]},
+            ),
+        ),
+        loop_workflow=NamedWorkflowValidationResult(
+            scenario="loop",
+            workflow_result=WorkflowSpecResult(
+                app_id="loop-app",
+                app_name="loop",
+                mode="workflow",
+                draft_hash="draft-loop",
+                run_status="succeeded",
+                run_outputs={"num": 5},
+            ),
+        ),
+        native_knowledge_workflow=NamedWorkflowValidationResult(
+            scenario="native-knowledge",
+            workflow_result=WorkflowSpecResult(
+                app_id="native-app",
+                app_name="native",
+                mode="workflow",
+                draft_hash="draft-native",
+                run_status="succeeded",
+                run_outputs={
+                    "summary": {
+                        "knowledge_result": [
+                            {
+                                "document_name": "ocde-sample-zh.txt",
+                                "segment_id": "segment-1",
+                                "content": "项目代号：OCDE。主要目标是把 OpenClaw 打造成可复用的 Dify 工作流构建专家。",
+                            }
+                        ]
+                    }
+                },
+            ),
+        ),
+    )
+
+    result = ExpertTaskExecutorService._combine_suite_result(suite)
+
+    assert result.run_status == "succeeded"
+    assert result.run_outputs["structured_output"]["project_codename"] == "OCDE"
+    assert result.run_outputs["iteration"]["items"] == ["迭代项：1", "迭代项：2", "迭代项：3"]
+    assert result.run_outputs["loop"]["num"] == 5
+    assert "项目代号：OCDE" in result.run_outputs["text"]
+    assert "迭代节点输出说明" in result.run_outputs["text"]
+    assert "循环节点输出说明" in result.run_outputs["text"]
+    assert "引用证据" in result.run_outputs["text"]

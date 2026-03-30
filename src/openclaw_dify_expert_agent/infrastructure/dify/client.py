@@ -3,14 +3,14 @@ from __future__ import annotations
 import json
 import mimetypes
 from pathlib import Path
-from urllib.parse import quote
+from urllib.parse import quote, urlsplit, urlunsplit
 from typing import Any
 
 import httpx
 
 from openclaw_dify_expert_agent.domain.models import ProbeResult, ProbeStatus
 from openclaw_dify_expert_agent.domain.runtime_users import normalize_workflow_user_id
-from openclaw_dify_expert_agent.infrastructure.config.settings import Settings
+from openclaw_dify_expert_agent.infrastructure.config.settings import LOCAL_DIFY_HOSTS, Settings
 
 
 class DifyClient:
@@ -903,6 +903,32 @@ class DifyClient:
     def service_api_base_url(self) -> str:
         return f"{self._settings.workflow_service_api_base_url}/v1"
 
+    def normalize_workflow_runtime_url(self, url: str) -> str:
+        normalized_url = str(url).strip()
+        if not normalized_url or not self._workflow_runs_inside_local_docker():
+            return normalized_url
+
+        try:
+            parsed = urlsplit(normalized_url)
+        except ValueError:
+            return normalized_url
+
+        if parsed.scheme not in {"http", "https"}:
+            return normalized_url
+
+        hostname = (parsed.hostname or "").strip().lower()
+        if hostname not in LOCAL_DIFY_HOSTS:
+            return normalized_url
+
+        host_alias = str(self._settings.dify_workflow_host_alias or "").strip()
+        if not host_alias:
+            return normalized_url
+
+        try:
+            return urlunsplit(parsed._replace(netloc=self._replace_netloc_host(parsed, host_alias)))
+        except ValueError:
+            return normalized_url
+
     def create_app(self, *, name: str, mode: str, description: str = "") -> tuple[ProbeResult, dict[str, Any] | None]:
         try:
             response = self._client.post(
@@ -1236,6 +1262,7 @@ class DifyClient:
                 f"/console/api/apps/{app_id}/workflows/draft/run",
                 headers=self._token_headers(),
                 json={"inputs": inputs, "files": files or []},
+                timeout=self._settings.dify_workflow_run_timeout_seconds,
             ) as response:
                 if response.status_code >= 400:
                     response.read()
@@ -1467,3 +1494,23 @@ class DifyClient:
                 return None
             current = current.get(key)
         return current
+
+    def _workflow_runs_inside_local_docker(self) -> bool:
+        parsed = urlsplit(self._settings.dify_base_url)
+        return (parsed.hostname or "").strip().lower() in LOCAL_DIFY_HOSTS
+
+    @staticmethod
+    def _replace_netloc_host(parsed: Any, host_alias: str) -> str:
+        userinfo = ""
+        if parsed.username is not None:
+            userinfo = quote(parsed.username, safe="")
+            if parsed.password is not None:
+                userinfo = f"{userinfo}:{quote(parsed.password, safe='')}"
+            userinfo = f"{userinfo}@"
+
+        normalized_alias = host_alias.strip()
+        if ":" in normalized_alias and not normalized_alias.startswith("["):
+            normalized_alias = f"[{normalized_alias}]"
+
+        port = f":{parsed.port}" if parsed.port is not None else ""
+        return f"{userinfo}{normalized_alias}{port}"

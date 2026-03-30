@@ -63,6 +63,7 @@ class ComplexCapabilityWorkflowService:
         poll_interval_seconds: int = 3,
         task_profile: TaskFeasibilityProfile | None = None,
     ) -> ComplexWorkflowValidationResult:
+        runtime_external_service_url = self._dify.normalize_workflow_runtime_url(external_service_url)
         prepared = self._knowledge_validation.prepare_sample_dataset(
             sample_path=sample_path,
             validation_query=validation_query,
@@ -77,7 +78,7 @@ class ComplexCapabilityWorkflowService:
             retrieval_model=retrieval_model_override or prepared.retrieval_model,
             description=description,
             publish_workflow=publish_workflow,
-            external_service_url=external_service_url,
+            external_service_url=runtime_external_service_url,
             model_provider=model_provider,
             model_name=model_name,
             model_profile=model_profile,
@@ -100,7 +101,7 @@ class ComplexCapabilityWorkflowService:
 
         return ComplexWorkflowValidationResult(
             dataset=prepared,
-            external_service_url=external_service_url,
+            external_service_url=runtime_external_service_url,
             time_tool_provider_id=time_tool["provider_id"],
             time_tool_name=time_tool["tool_name"],
             workflow_result=workflow_result,
@@ -129,6 +130,7 @@ class ComplexCapabilityWorkflowService:
         published_certification_required: bool | None = None,
         task_profile: TaskFeasibilityProfile | None = None,
     ):
+        runtime_external_service_url = self._dify.normalize_workflow_runtime_url(external_service_url)
         model_probe, model = self._model_selection.select_model(
             profile=model_profile,
             model_provider=model_provider,
@@ -154,7 +156,9 @@ class ComplexCapabilityWorkflowService:
             time_format=time_tool_format,
         )
 
-        normalized_retrieval_model = retrieval_model or self._knowledge_validation.default_retrieval_model()
+        normalized_retrieval_model = self._expand_complex_retrieval_model(
+            retrieval_model or self._knowledge_validation.default_retrieval_model()
+        )
         contract = build_complex_capability_output_contract(
             response_sections=response_sections,
             quality_prompt_suffix=quality_prompt_suffix,
@@ -165,7 +169,7 @@ class ComplexCapabilityWorkflowService:
             dataset_api_key=dataset_api_key,
             service_api_base_url=self._dify.service_api_base_url(),
             retrieval_model=normalized_retrieval_model,
-            external_service_url=external_service_url,
+            external_service_url=runtime_external_service_url,
             model_provider=str(model["provider"]),
             model_name=str(model["model"]),
             time_tool_provider_id=time_tool["provider_id"],
@@ -220,6 +224,20 @@ class ComplexCapabilityWorkflowService:
         if addition in review_system_prompt:
             return review_system_prompt
         return f"{review_system_prompt}\n{addition}"
+
+    @staticmethod
+    def _expand_complex_retrieval_model(retrieval_model: dict[str, Any]) -> dict[str, Any]:
+        normalized = dict(retrieval_model)
+        try:
+            top_k = int(normalized.get("top_k") or 3)
+        except (TypeError, ValueError):
+            top_k = 3
+        normalized["top_k"] = max(5, min(10, top_k))
+        normalized.setdefault("search_method", "keyword_search")
+        normalized.setdefault("reranking_enable", False)
+        normalized.setdefault("score_threshold_enabled", False)
+        normalized.setdefault("score_threshold", 0.0)
+        return normalized
 
     def _resolve_time_tool(
         self,

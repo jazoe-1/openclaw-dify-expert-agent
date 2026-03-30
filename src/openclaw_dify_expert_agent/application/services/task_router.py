@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from dataclasses import replace
+
 from openclaw_dify_expert_agent.application.services.artifact_lifecycle_governor import (
     ArtifactLifecycleGovernorService,
 )
@@ -50,6 +52,15 @@ class TaskRouterService:
         "llm-review": ("审校", "review", "检查", "校验"),
         "llm": ("回答", "生成", "问答", "assistant", "总结"),
     }
+    OPENCLAW_CORRUPTION_HINTS: tuple[str, ...] = (
+        "乱码",
+        "编码损坏",
+        "字符编码损坏",
+        "全问号",
+        "问号字符",
+        "question mark",
+        "all question",
+    )
 
     def __init__(
         self,
@@ -76,6 +87,7 @@ class TaskRouterService:
         exploration_memory: ExplorationMemory | None,
     ) -> TaskRouteDecision:
         text = self._normalized_text(request)
+        selection_text = text
         heuristic_profile = self._profiler.profile(
             request=request,
             exploration_memory=exploration_memory,
@@ -91,6 +103,11 @@ class TaskRouterService:
             profile=heuristic_profile,
             contract=contract_inference,
         )
+        selection_profile = self._selection_profile(
+            request=request,
+            text=selection_text,
+            feasibility_profile=feasibility_profile,
+        )
         if contract_probe is not None and contract_probe.status != ProbeStatus.OK:
             warning = f"OpenClaw contract inference unavailable: {contract_probe.detail}"
             if warning not in feasibility_profile.warnings:
@@ -103,11 +120,11 @@ class TaskRouterService:
             blueprints=blueprints,
             workflow_artifacts=workflow_artifacts,
             exploration_memory=exploration_memory,
-            feasibility_profile=feasibility_profile,
+            feasibility_profile=selection_profile,
         )
         plan = self._guard.harden_plan(
             plan=plan,
-            profile=feasibility_profile,
+            profile=selection_profile,
             blueprints=blueprints,
         )
 
@@ -117,13 +134,13 @@ class TaskRouterService:
             request=request,
             memory=exploration_memory,
             plan=plan,
-            feasibility_profile=feasibility_profile,
+            feasibility_profile=selection_profile,
         )
         blueprint = self._apply_knowledge_mode_preference(
             blueprint=blueprint,
             blueprints=blueprints,
             workflow_mode=request.workflow_mode,
-            feasibility_profile=feasibility_profile,
+            feasibility_profile=selection_profile,
         )
         reusable = self._best_reusable_artifact(
             text=text,
@@ -131,13 +148,13 @@ class TaskRouterService:
             artifacts=workflow_artifacts,
             blueprints=blueprints,
             plan=plan,
-            feasibility_profile=feasibility_profile,
+            feasibility_profile=selection_profile,
         )
 
         requested_profile = self._recommended_model_profile(
             request=request,
             plan=plan,
-            feasibility_profile=feasibility_profile,
+            feasibility_profile=selection_profile,
             blueprint=blueprint,
         )
         capability_surface = self._capability_surface.from_memory(exploration_memory)
@@ -188,6 +205,7 @@ class TaskRouterService:
             ):
                 return TaskRouteDecision(
                     action=TASK_ROUTE_REUSE_PUBLISHED,
+                    blueprint_id=reusable.blueprint_id,
                     reason=f"优先复用已发布工作流 {reusable.app_name}，因为它与当前任务策略兼容且得分更高。",
                     artifact_record_id=reusable.record_id,
                     required_capabilities=self._merged_capabilities(reusable.capabilities, plan),
@@ -260,8 +278,46 @@ class TaskRouterService:
             feasibility_profile=feasibility_profile,
         )
         if probe.status == ProbeStatus.OK and plan is not None:
+            if self._openclaw_plan_has_corrupted_input_claim(request=request, plan=plan):
+                warning = (
+                    "OpenClaw route planner reported corrupted task text despite valid local input; "
+                    "falling back to local routing heuristics."
+                )
+                if warning not in feasibility_profile.warnings:
+                    feasibility_profile.warnings.append(warning)
+                return None, ROUTE_PLANNING_HYBRID
             return plan, ROUTE_PLANNING_OPENCLAW
         return None, ROUTE_PLANNING_HYBRID
+
+    def _openclaw_plan_has_corrupted_input_claim(
+        self,
+        *,
+        request: ExpertTaskRequest,
+        plan: ExplorationStrategyPlan,
+    ) -> bool:
+        request_text = " ".join(
+            item.strip()
+            for item in (request.task, request.validation_query)
+            if isinstance(item, str) and item.strip()
+        )
+        if not request_text:
+            return False
+        question_marks = request_text.count("?") + request_text.count("？")
+        semantic_chars = sum(
+            1
+            for char in request_text
+            if char.isalnum() or ("\u4e00" <= char <= "\u9fff")
+        )
+        if semantic_chars < 8 or question_marks >= max(4, semantic_chars // 2):
+            return False
+        plan_text = " ".join(
+            [
+                plan.summary,
+                *plan.strategy_hints,
+                *plan.risks,
+            ]
+        ).lower()
+        return any(hint in plan_text for hint in self.OPENCLAW_CORRUPTION_HINTS)
 
     def _recommended_model_profile(
         self,
@@ -306,6 +362,14 @@ class TaskRouterService:
             ]
             if document_blueprints:
                 feasible_blueprints = document_blueprints
+        if self._requires_explicit_iteration_nodes(text):
+            iteration_blueprints = [
+                item
+                for item in feasible_blueprints
+                if set(item.required_capabilities) & {"iteration", "loop"}
+            ]
+            if iteration_blueprints:
+                feasible_blueprints = iteration_blueprints
         if plan is not None and plan.preferred_blueprint_id:
             direct = next(
                 (item for item in feasible_blueprints if item.blueprint_id == plan.preferred_blueprint_id),
@@ -369,6 +433,14 @@ class TaskRouterService:
         ]
         if not published:
             return None
+        if self._requires_explicit_iteration_nodes(text):
+            iteration_artifacts = [
+                item
+                for item in published
+                if set(item.capabilities) & {"iteration", "loop"}
+            ]
+            if iteration_artifacts:
+                published = iteration_artifacts
         ranked = sorted(
             published,
             key=lambda item: (
@@ -517,6 +589,8 @@ class TaskRouterService:
                     break
         if artifact.bound_dataset_ids and ("知识库" in text or "knowledge" in text or "dataset" in text):
             score += 1.0
+        if request.sample_path and not request.dataset_id and self._artifact_supports_dataset_rebind(artifact):
+            score += 2.0
         if request.document_text and "document_text" in artifact.input_contract.accepted_inputs:
             score += 4.0
         if request.runtime_files and not request.document_text and artifact.input_contract.accepts_runtime_files:
@@ -547,6 +621,77 @@ class TaskRouterService:
     @staticmethod
     def _normalized_text(request: ExpertTaskRequest) -> str:
         return f"{request.task}\n{request.validation_query}".strip().lower()
+
+    @staticmethod
+    def _selection_profile(
+        *,
+        request: ExpertTaskRequest,
+        text: str,
+        feasibility_profile,
+    ):
+        if not TaskRouterService._requires_explicit_iteration_nodes(text):
+            return feasibility_profile
+        if not (request.sample_path or request.dataset_id):
+            return feasibility_profile
+        if request.service_url_template or request.provider_id or request.tool_name:
+            return feasibility_profile
+        if TaskRouterService._mentions_explicit_external_dependencies(text):
+            return feasibility_profile
+        if not feasibility_profile.requires_retrieval:
+            return feasibility_profile
+        if not (feasibility_profile.requires_external_service or feasibility_profile.requires_tooling):
+            return feasibility_profile
+        # Native knowledge retrieval can satisfy grounded advanced-node requests
+        # without an explicit HTTP/tool workflow.
+        return replace(
+            feasibility_profile,
+            requires_external_service=False,
+            requires_tooling=False,
+        )
+
+    @staticmethod
+    def _requires_explicit_iteration_nodes(text: str) -> bool:
+        lowered = (text or "").lower()
+        has_iteration = "iteration" in lowered or "迭代" in lowered or "foreach" in lowered
+        has_loop = "loop" in lowered or "循环" in lowered
+        if not (has_iteration and has_loop):
+            return False
+        return any(
+            marker in lowered
+            for marker in (
+                "node",
+                "nodes",
+                "workflow",
+                "build",
+                "include",
+                "contains",
+                "advanced",
+                "节点",
+                "工作流",
+                "构建",
+                "包含",
+                "高级",
+            )
+        )
+
+    @staticmethod
+    def _mentions_explicit_external_dependencies(text: str) -> bool:
+        lowered = (text or "").lower()
+        return any(
+            marker in lowered
+            for marker in (
+                "http",
+                "api",
+                "webhook",
+                "tool",
+                "mcp",
+                "plugin",
+                "接口",
+                "服务",
+                "工具",
+                "插件",
+            )
+        )
 
     @staticmethod
     def _missing_inputs(*, blueprint: CapabilityBlueprint, request: ExpertTaskRequest) -> list[str]:
@@ -580,7 +725,9 @@ class TaskRouterService:
         if request.dataset_id:
             return request.dataset_id in artifact.bound_dataset_ids or "dataset_id" in accepted_inputs
         if request.sample_path and not request.document_text:
-            return contract.runtime_file_mode != RUNTIME_FILE_MODE_DATASET_BOUND and contract.accepts_runtime_files
+            if contract.runtime_file_mode == RUNTIME_FILE_MODE_DATASET_BOUND:
+                return TaskRouterService._artifact_supports_dataset_rebind(artifact)
+            return contract.accepts_runtime_files
         if request.document_text and "document_text" not in accepted_inputs:
             return False
         if request.runtime_files and not request.document_text and not contract.accepts_runtime_files:
@@ -590,6 +737,27 @@ class TaskRouterService:
         if request.document_text and contract.runtime_file_mode == RUNTIME_FILE_MODE_NORMALIZE_TO_TEXT:
             return True
         return True
+
+    @staticmethod
+    def _artifact_supports_dataset_rebind(artifact: WorkflowArtifactRecord) -> bool:
+        contract = artifact.input_contract
+        if contract.runtime_file_mode != RUNTIME_FILE_MODE_DATASET_BOUND:
+            return False
+        if contract.reusable_with_new_file_inputs:
+            return True
+        normalized_blueprint = (artifact.blueprint_id or "").strip().lower()
+        normalized_scenario = (artifact.scenario or "").strip().lower()
+        return normalized_blueprint in {
+            "knowledge-native-zh",
+            "knowledge-api-zh",
+            "complex-capability-zh",
+            "advanced-node-suite-zh",
+        } or normalized_scenario in {
+            "knowledge-native",
+            "knowledge-api",
+            "complex",
+            "advanced-suite",
+        }
 
     @staticmethod
     def _prefers_document_source_route(*, request: ExpertTaskRequest, text: str) -> bool:

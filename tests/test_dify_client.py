@@ -36,8 +36,10 @@ class FakeStreamResponse:
 class FakeStreamClient:
     def __init__(self, response: FakeStreamResponse) -> None:
         self._response = response
+        self.calls: list[dict[str, object]] = []
 
     def stream(self, *args, **kwargs):
+        self.calls.append({"args": args, **kwargs})
         return self._response
 
 
@@ -138,6 +140,57 @@ def test_run_published_workflow_uses_dedicated_workflow_timeout() -> None:
     assert probe.status == ProbeStatus.OK
     assert payload is not None
     assert fake_http.calls[0]["timeout"] == 123
+
+
+def test_run_draft_workflow_uses_dedicated_workflow_timeout() -> None:
+    response = FakeStreamResponse(
+        status_code=200,
+        lines=[
+            "event: workflow_finished",
+            'data: {"workflow_run_id":"run-1","task_id":"task-1","data":{"status":"succeeded"}}',
+        ],
+    )
+    client = DifyClient(
+        Settings(
+            dify_base_url="http://127.0.0.1",
+            dify_request_timeout_seconds=30,
+            dify_workflow_run_timeout_seconds=123,
+        )
+    )
+    fake_http = FakeStreamClient(response)
+    client._client = fake_http  # type: ignore[assignment]
+
+    probe, events = client.run_draft_workflow(app_id="app-1", inputs={"query": "ping"})
+
+    assert probe.status == ProbeStatus.OK
+    assert events[-1]["event"] == "workflow_finished"
+    assert fake_http.calls[0]["timeout"] == 123
+
+
+def test_normalize_workflow_runtime_url_rewrites_localhost_for_local_dify() -> None:
+    client = DifyClient(Settings(dify_base_url="http://127.0.0.1"))
+
+    rewritten = client.normalize_workflow_runtime_url(
+        "http://127.0.0.1:18789/solve?query={{#start.query#}}"
+    )
+
+    assert rewritten == "http://host.docker.internal:18789/solve?query={{#start.query#}}"
+
+
+def test_normalize_workflow_runtime_url_keeps_remote_targets_unchanged() -> None:
+    client = DifyClient(Settings(dify_base_url="http://127.0.0.1"))
+
+    rewritten = client.normalize_workflow_runtime_url("https://postman-echo.com/get?foo=bar")
+
+    assert rewritten == "https://postman-echo.com/get?foo=bar"
+
+
+def test_normalize_workflow_runtime_url_keeps_localhost_for_remote_dify() -> None:
+    client = DifyClient(Settings(dify_base_url="https://dify.example.com"))
+
+    rewritten = client.normalize_workflow_runtime_url("http://127.0.0.1:18789/health")
+
+    assert rewritten == "http://127.0.0.1:18789/health"
 
 
 def test_delete_dataset_falls_back_to_post_delete_endpoint() -> None:

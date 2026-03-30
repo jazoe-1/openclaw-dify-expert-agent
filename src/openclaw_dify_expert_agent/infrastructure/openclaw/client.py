@@ -340,7 +340,7 @@ class OpenClawClient:
         port = str(urlparse(self._settings.openclaw_gateway_url).port or 18789)
 
         if self._settings.openclaw_cli_command:
-            command = [*self._split_command(self._settings.openclaw_cli_command), "gateway", "--port", port]
+            command = [*self._split_command(self._settings.openclaw_cli_command), "gateway", "run", "--port", port]
             if not self._command_exists(command):
                 return None
             return {"command": command, "cwd": None}
@@ -352,6 +352,7 @@ class OpenClawClient:
                     self._settings.openclaw_node_binary,
                     "openclaw.mjs",
                     "gateway",
+                    "run",
                     "--port",
                     port,
                 ],
@@ -361,7 +362,7 @@ class OpenClawClient:
         command = self._resolve_cli_command()
         if command is None:
             return None
-        return {"command": [*command, "gateway", "--port", port], "cwd": None}
+        return {"command": [*command, "gateway", "run", "--port", port], "cwd": None}
 
     def _build_agent_launch(
         self,

@@ -82,6 +82,9 @@ class FakeDifyClient:
             {"created_at": "now"},
         )
 
+    def normalize_workflow_runtime_url(self, url: str) -> str:
+        return url.replace("127.0.0.1", "host.docker.internal")
+
 
 def test_http_service_workflow_builds_http_graph() -> None:
     client = FakeDifyClient()
@@ -125,3 +128,19 @@ def test_http_service_workflow_packages_structured_output_when_sections_requeste
     end_node = next(node for node in client.synced_graph["nodes"] if node.get("id") == "end_1")
     assert packager_node["data"]["type"] == "code"
     assert any(item["variable"] == "structured_output" for item in end_node["data"]["outputs"])
+
+
+def test_http_service_workflow_rewrites_host_local_service_url_for_runtime() -> None:
+    client = FakeDifyClient()
+    service = HttpServiceWorkflowService(client)
+
+    result = service.build_and_validate(
+        app_name="HTTP Runtime URL Rewrite",
+        validation_query="ping",
+        service_url_template="http://127.0.0.1:18911/solve?query={{#start.query#}}",
+    )
+
+    assert result.run_status == "succeeded"
+    assert client.synced_graph is not None
+    http_node = next(node for node in client.synced_graph["nodes"] if node.get("id") == "http_1")
+    assert http_node["data"]["url"] == "http://host.docker.internal:18911/solve?query={{#start.query#}}"

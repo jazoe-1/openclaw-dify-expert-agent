@@ -1,10 +1,11 @@
 from __future__ import annotations
 
 
-def build_complex_runtime_evidence_code() -> str:
+def build_complex_runtime_evidence_code(configured_http_url: str) -> str:
     return (
         "import json\n"
         "import re\n\n"
+        f"CONFIGURED_HTTP_URL = {configured_http_url!r}\n\n"
         "TIME_RE = re.compile(r'(20\\d{2}[-/年]\\d{1,2}[-/月]\\d{1,2}(?:日)?(?:[ T]\\d{1,2}:\\d{2}(?::\\d{2})?)?)')\n\n"
         "def _to_text(value):\n"
         "    if value is None:\n"
@@ -112,7 +113,8 @@ def build_complex_runtime_evidence_code() -> str:
         "    http_payload = _parse_json_like(http_probe_body)\n"
         "    headers_payload = _parse_json_like(http_headers)\n"
         "    records = _extract_records(dataset_payload)\n"
-        "    record_summaries = [_record_summary(record) for record in records[:3]]\n"
+        "    query_buckets = _ensure_list(_ensure_dict(dataset_payload).get('query_buckets'))\n"
+        "    record_summaries = [_record_summary(record) for record in records[:5]]\n"
         "    http_dict = _ensure_dict(http_payload)\n"
         "    http_headers_dict = _ensure_dict(headers_payload)\n"
         "    args = _ensure_dict(http_dict.get('args'))\n"
@@ -128,6 +130,7 @@ def build_complex_runtime_evidence_code() -> str:
         "            'record_count': len(records),\n"
         "            'records_available': len(records) > 0,\n"
         "            'top_records': record_summaries,\n"
+        "            'query_buckets': query_buckets[:3],\n"
         "            'raw_response_excerpt': _preview(dataset_payload),\n"
         "        },\n"
         "        'time': {\n"
@@ -140,7 +143,7 @@ def build_complex_runtime_evidence_code() -> str:
         "            'status_code_available': status_code is not None,\n"
         "            'response_time_ms': response_time_ms,\n"
         "            'response_time_available': response_time_ms is not None,\n"
-        "            'url': _to_text(http_dict.get('url')),\n"
+        "            'url': _to_text(http_dict.get('url')) or CONFIGURED_HTTP_URL,\n"
         "            'args': args,\n"
         "            'headers': {\n"
         "                'content_type': http_headers_dict.get('content-type'),\n"
@@ -155,6 +158,7 @@ def build_complex_runtime_evidence_code() -> str:
         "            'http_response_available': bool(http_dict),\n"
         "            'http_status_available': status_code is not None,\n"
         "            'query_echo_matches': bool(args) and _to_text(args.get('rewritten')) == _to_text(rewritten_query),\n"
+        "            'http_url_available': bool(_to_text(http_dict.get('url')) or CONFIGURED_HTTP_URL),\n"
         "        },\n"
         "    }\n"
         "    return {'summary': summary}\n"

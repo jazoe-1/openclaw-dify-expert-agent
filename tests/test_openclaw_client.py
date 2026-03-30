@@ -86,3 +86,13 @@ def test_ensure_specialized_agents_registered_patches_openclaw_config(tmp_path: 
     assert main_entry["workspace"] == str(client._settings.openclaw_workspace_path)  # type: ignore[attr-defined]
     assert review_entry["skills"] == []
     assert review_entry["workspace"].endswith("workspace-quality-review")
+
+
+def test_build_gateway_launch_uses_gateway_run_subcommand(tmp_path: Path) -> None:
+    client = _client(tmp_path)
+
+    launch = client._build_gateway_launch()  # type: ignore[attr-defined]
+
+    assert launch is not None
+    assert launch["cwd"] is None
+    assert launch["command"][-4:] == ["gateway", "run", "--port", "18789"]

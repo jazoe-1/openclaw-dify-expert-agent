@@ -83,6 +83,7 @@ class ExpertWorkflowTunerService:
             and available_blueprints is not None
         ):
             candidate_blueprints = self._candidate_blueprints(
+                request=request,
                 current_blueprint=blueprint,
                 route=route,
                 available_blueprints=available_blueprints,
@@ -524,6 +525,7 @@ class ExpertWorkflowTunerService:
             return None
 
         for candidate in self._candidate_blueprints(
+            request=request,
             current_blueprint=blueprint,
             route=route,
             available_blueprints=available_blueprints,
@@ -560,6 +562,7 @@ class ExpertWorkflowTunerService:
     def _candidate_blueprints(
         self,
         *,
+        request: ExpertTaskRequest,
         current_blueprint: CapabilityBlueprint,
         route: TaskRouteDecision,
         available_blueprints: list[CapabilityBlueprint],
@@ -570,6 +573,12 @@ class ExpertWorkflowTunerService:
             for item in available_blueprints
             if profile is None or self._guard.is_blueprint_upgrade_feasible(blueprint=item, profile=profile)
         ]
+        if self._requires_explicit_iteration_nodes(request):
+            explicit_candidates = [
+                item for item in feasible if self._supports_explicit_iteration_nodes(item)
+            ]
+            if explicit_candidates:
+                feasible = explicit_candidates
         ordered: list[CapabilityBlueprint] = []
         contract = self._contracts.contract_for(current_blueprint.blueprint_id)
 
@@ -590,6 +599,36 @@ class ExpertWorkflowTunerService:
         for candidate in feasible:
             append_candidate(candidate)
         return ordered
+
+    @staticmethod
+    def _requires_explicit_iteration_nodes(request: ExpertTaskRequest) -> bool:
+        lowered = f"{request.task}\n{request.validation_query}".strip().lower()
+        has_iteration = "iteration" in lowered or "迭代" in lowered or "foreach" in lowered
+        has_loop = "loop" in lowered or "循环" in lowered
+        if not (has_iteration and has_loop):
+            return False
+        return any(
+            marker in lowered
+            for marker in (
+                "node",
+                "nodes",
+                "workflow",
+                "build",
+                "include",
+                "contains",
+                "advanced",
+                "节点",
+                "工作流",
+                "构建",
+                "包含",
+                "高级",
+            )
+        )
+
+    @staticmethod
+    def _supports_explicit_iteration_nodes(blueprint: CapabilityBlueprint) -> bool:
+        capabilities = set(blueprint.required_capabilities)
+        return {"iteration", "loop"} <= capabilities or blueprint.build_strategy == "advanced-suite"
 
     def _sanitize_plan(
         self,

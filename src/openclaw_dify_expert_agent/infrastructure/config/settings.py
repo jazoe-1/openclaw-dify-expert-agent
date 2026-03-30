@@ -14,8 +14,9 @@ from openclaw_dify_expert_agent.infrastructure.config.discovery import (
 
 
 PROJECT_ROOT = resolve_project_root(Path(__file__))
-LOCAL_DIFY_HOSTS = {"127.0.0.1", "localhost", "0.0.0.0"}
+LOCAL_DIFY_HOSTS = {"127.0.0.1", "localhost", "0.0.0.0", "::1"}
 DEFAULT_DOCKER_WORKFLOW_SERVICE_API_BASE_URL = "http://api:5001"
+DEFAULT_DOCKER_HOST_ALIAS = "host.docker.internal"
 
 
 class Settings(BaseSettings):
@@ -39,6 +40,7 @@ class Settings(BaseSettings):
 
     dify_base_url: str = "http://127.0.0.1"
     dify_workflow_service_api_base_url: str | None = None
+    dify_workflow_host_alias: str = DEFAULT_DOCKER_HOST_ALIAS
     dify_email: str | None = None
     dify_password: SecretStr | None = None
     dify_console_token: SecretStr | None = None

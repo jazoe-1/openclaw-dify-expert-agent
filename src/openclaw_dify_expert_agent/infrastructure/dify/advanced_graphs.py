@@ -808,9 +808,23 @@ def build_complex_capability_workflow_graph(
     synthesis_user_prompt_suffix: str,
     review_system_prompt: str,
 ) -> dict[str, Any]:
-    dataset_request_body = json.dumps(
+    primary_request_body = json.dumps(
         {
-            "query": "{{#rewrite_query_1.text#}}",
+            "query": "{{#code_query_variants_1.primary_query#}}",
+            "retrieval_model": retrieval_model,
+        },
+        ensure_ascii=False,
+    )
+    rule_request_body = json.dumps(
+        {
+            "query": "{{#code_query_variants_1.rule_query#}}",
+            "retrieval_model": retrieval_model,
+        },
+        ensure_ascii=False,
+    )
+    evidence_request_body = json.dumps(
+        {
+            "query": "{{#code_query_variants_1.evidence_query#}}",
             "retrieval_model": retrieval_model,
         },
         ensure_ascii=False,
@@ -827,18 +841,38 @@ def build_complex_capability_workflow_graph(
                 model_provider=model_provider,
                 model_name=model_name,
                 system_prompt=(
-                    "你负责把用户请求改写成简洁的检索查询。"
-                    "保留关键名词、实体名称和约束条件。"
-                    "只返回纯文本检索语句，默认使用简体中文。"
+                    "你负责把用户请求改写成适合知识库检索的事实查询。"
+                    "只保留与结论判断直接相关的规则词、时间条件、外部检查条件和实体名称。"
+                    "忽略角色设定、输出格式、段落标题、措辞要求等与知识检索无关的描述。"
+                    "如果问题涉及是否允许、是否开放、是否通过、是否放行，必须保留“放行规则、工作日、HTTP 200、探针、允许开放、暂缓开放”等关键词。"
+                    "只返回一行简体中文检索语句。"
                 ),
                 user_prompt_template="原始用户请求：\n{{#start.query#}}",
                 position_x=360,
                 position_y=60,
             ),
+            _code_node(
+                node_id="code_query_variants_1",
+                title="检索查询组装",
+                description="基于原始问题和改写结果生成更稳定的多路检索查询。",
+                code=_complex_retrieval_query_builder_code(),
+                outputs={
+                    "primary_query": {"type": "string", "children": None},
+                    "rule_query": {"type": "string", "children": None},
+                    "evidence_query": {"type": "string", "children": None},
+                    "query_profile": {"type": "object", "children": None},
+                },
+                variables=[
+                    {"variable": "original_query", "value_selector": ["start", "query"]},
+                    {"variable": "rewritten_query", "value_selector": ["rewrite_query_1", "text"]},
+                ],
+                position_x=700,
+                position_y=60,
+            ),
             _http_node(
                 node_id="dataset_http_1",
                 title="知识库检索 API",
-                description="使用改写后的查询调用 Dify 知识库检索 API",
+                description="使用主检索查询调用 Dify 知识库检索 API",
                 url=dataset_url,
                 method="post",
                 authorization={
@@ -855,12 +889,66 @@ def build_complex_capability_workflow_graph(
                         {
                             "key": "",
                             "type": "text",
-                            "value": dataset_request_body,
+                            "value": primary_request_body,
                         }
                     ],
                 },
-                position_x=700,
+                position_x=1040,
                 position_y=40,
+            ),
+            _http_node(
+                node_id="dataset_http_rule_1",
+                title="规则检索 API",
+                description="聚焦规则原文、条件和放行决策信号的检索调用。",
+                url=dataset_url,
+                method="post",
+                authorization={
+                    "type": "api-key",
+                    "config": {
+                        "type": "bearer",
+                        "api_key": dataset_api_key,
+                        "header": "",
+                    },
+                },
+                body={
+                    "type": "json",
+                    "data": [
+                        {
+                            "key": "",
+                            "type": "text",
+                            "value": rule_request_body,
+                        }
+                    ],
+                },
+                position_x=1040,
+                position_y=200,
+            ),
+            _http_node(
+                node_id="dataset_http_evidence_1",
+                title="引用检索 API",
+                description="聚焦证据引用、规则编号和原文片段的检索调用。",
+                url=dataset_url,
+                method="post",
+                authorization={
+                    "type": "api-key",
+                    "config": {
+                        "type": "bearer",
+                        "api_key": dataset_api_key,
+                        "header": "",
+                    },
+                },
+                body={
+                    "type": "json",
+                    "data": [
+                        {
+                            "key": "",
+                            "type": "text",
+                            "value": evidence_request_body,
+                        }
+                    ],
+                },
+                position_x=1040,
+                position_y=360,
             ),
             _tool_node(
                 node_id="tool_time_1",
@@ -871,8 +959,8 @@ def build_complex_capability_workflow_graph(
                 tool_label=time_tool_label,
                 tool_description=time_tool_description,
                 tool_parameters=time_tool_parameters,
-                position_x=700,
-                position_y=220,
+                position_x=1040,
+                position_y=540,
             ),
             _http_node(
                 node_id="http_probe_1",
@@ -883,26 +971,47 @@ def build_complex_capability_workflow_graph(
                     "original:{{#start.query#}}\n"
                     "rewritten:{{#rewrite_query_1.text#}}"
                 ),
-                position_x=700,
-                position_y=420,
+                position_x=1040,
+                position_y=720,
+            ),
+            _code_node(
+                node_id="code_merge_retrieval_1",
+                title="多路证据合并",
+                description="合并主检索和规则/引用检索结果，保留证据原文和查询来源。",
+                code=_complex_retrieval_merge_code(),
+                outputs={
+                    "context": {"type": "string", "children": None},
+                    "evidence_summary": {"type": "object", "children": None},
+                    "merged_payload": {"type": "object", "children": None},
+                },
+                variables=[
+                    {"variable": "primary_query", "value_selector": ["code_query_variants_1", "primary_query"]},
+                    {"variable": "rule_query", "value_selector": ["code_query_variants_1", "rule_query"]},
+                    {"variable": "evidence_query", "value_selector": ["code_query_variants_1", "evidence_query"]},
+                    {"variable": "primary_result", "value_selector": ["dataset_http_1", "body"]},
+                    {"variable": "rule_result", "value_selector": ["dataset_http_rule_1", "body"]},
+                    {"variable": "evidence_result", "value_selector": ["dataset_http_evidence_1", "body"]},
+                ],
+                position_x=1380,
+                position_y=260,
             ),
             _code_node(
                 node_id="runtime_evidence_1",
                 title="运行证据汇总",
                 description="把知识库、时间和 HTTP 结果整理成稳定的结构化证据摘要",
-                code=build_complex_runtime_evidence_code(),
+                code=build_complex_runtime_evidence_code(external_service_url),
                 outputs={"summary": {"type": "object", "children": None}},
                 variables=[
                     {"variable": "original_query", "value_selector": ["start", "query"]},
                     {"variable": "rewritten_query", "value_selector": ["rewrite_query_1", "text"]},
-                    {"variable": "dataset_response", "value_selector": ["dataset_http_1", "body"]},
+                    {"variable": "dataset_response", "value_selector": ["code_merge_retrieval_1", "merged_payload"]},
                     {"variable": "current_time_text", "value_selector": ["tool_time_1", "text"]},
                     {"variable": "http_probe_body", "value_selector": ["http_probe_1", "body"]},
                     {"variable": "http_status_code", "value_selector": ["http_probe_1", "status_code"]},
                     {"variable": "http_headers", "value_selector": ["http_probe_1", "headers"]},
                 ],
-                position_x=1060,
-                position_y=360,
+                position_x=1700,
+                position_y=560,
             ),
             _llm_node(
                 node_id="llm_synthesis_1",
@@ -914,10 +1023,11 @@ def build_complex_capability_workflow_graph(
                 user_prompt_template=(
                     "原始请求：\n{{#start.query#}}\n\n"
                     "改写后的检索查询：\n{{#rewrite_query_1.text#}}\n\n"
+                    "多路检索证据：\n{{#code_merge_retrieval_1.context#}}\n\n"
                     "结构化运行证据摘要：\n{{#runtime_evidence_1.summary#}}\n\n"
                     f"{synthesis_user_prompt_suffix}"
                 ),
-                position_x=1060,
+                position_x=2020,
                 position_y=140,
             ),
             _llm_node(
@@ -928,7 +1038,7 @@ def build_complex_capability_workflow_graph(
                 model_name=model_name,
                 system_prompt=review_system_prompt,
                 user_prompt_template="答案草稿：\n{{#llm_synthesis_1.text#}}",
-                position_x=1380,
+                position_x=2340,
                 position_y=140,
             ),
             _end_node(
@@ -936,20 +1046,29 @@ def build_complex_capability_workflow_graph(
                 title="最终输出",
                 description="返回审校后的答案",
                 selector=["llm_review_1", "text"],
-                position_x=1700,
+                position_x=2660,
                 position_y=140,
             ),
         ],
         "edges": [
             _edge("start", "rewrite_query_1", "start", "llm"),
-            _edge("rewrite_query_1", "dataset_http_1", "llm", "http-request"),
-            _edge("start", "tool_time_1", "start", "tool"),
+            _edge("start", "code_query_variants_1", "start", "code"),
+            _edge("rewrite_query_1", "code_query_variants_1", "llm", "code"),
+            _edge("code_query_variants_1", "dataset_http_1", "code", "http-request"),
+            _edge("code_query_variants_1", "dataset_http_rule_1", "code", "http-request"),
+            _edge("code_query_variants_1", "dataset_http_evidence_1", "code", "http-request"),
             _edge("rewrite_query_1", "http_probe_1", "llm", "http-request"),
+            _edge("code_query_variants_1", "code_merge_retrieval_1", "code", "code"),
+            _edge("dataset_http_1", "code_merge_retrieval_1", "http-request", "code"),
+            _edge("dataset_http_rule_1", "code_merge_retrieval_1", "http-request", "code"),
+            _edge("dataset_http_evidence_1", "code_merge_retrieval_1", "http-request", "code"),
+            _edge("start", "tool_time_1", "start", "tool"),
             _edge("rewrite_query_1", "runtime_evidence_1", "llm", "code"),
-            _edge("dataset_http_1", "runtime_evidence_1", "http-request", "code"),
+            _edge("code_merge_retrieval_1", "runtime_evidence_1", "code", "code"),
             _edge("tool_time_1", "runtime_evidence_1", "tool", "code"),
             _edge("http_probe_1", "runtime_evidence_1", "http-request", "code"),
             _edge("rewrite_query_1", "llm_synthesis_1", "llm", "llm"),
+            _edge("code_merge_retrieval_1", "llm_synthesis_1", "code", "llm"),
             _edge("runtime_evidence_1", "llm_synthesis_1", "code", "llm"),
             _edge("llm_synthesis_1", "llm_review_1", "llm", "llm"),
             _edge("llm_review_1", "end_1", "llm", "end"),
@@ -1796,6 +1915,267 @@ def _knowledge_retrieval_merge_code() -> str:
         "            'query_count': len(buckets),\n"
         "            'evidence_count': len(evidence_items),\n"
         "            'items': evidence_items[:12],\n"
+        "        },\n"
+        "    }\n"
+    )
+
+
+def _complex_retrieval_query_builder_code() -> str:
+    return (
+        "import re\n\n"
+        "STOPWORDS = {\n"
+        "    '请', '请问', '使用', '必须', '需要', '输出', '中文', '简体中文', '部分', '结论', '证据',\n"
+        "    '运行检查', '风险与下一步', '负责人', '说明', '基于', '结合', '当前', '今天',\n"
+        "}\n"
+        "SECTION_MARKERS = ('结论', '证据', '运行检查', '风险与下一步', '输出要求', '风险提示')\n"
+        "DECISION_HINTS = ('开放', '放行', '允许', '暂缓', '通过', '是否', '判断', '结论')\n"
+        "TIME_HINTS = ('时间', '日期', '工作日', '周一', '周二', '周三', '周四', '周五', '北京时间')\n"
+        "HTTP_HINTS = ('http', '状态码', '探针', 'gateway', '网关', '200')\n\n"
+        "def _to_text(value):\n"
+        "    if value is None:\n"
+        "        return ''\n"
+        "    return value.strip() if isinstance(value, str) else str(value).strip()\n\n"
+        "def _normalize_text(value):\n"
+        "    text = _to_text(value).replace('\\r\\n', '\\n')\n"
+        "    for marker in SECTION_MARKERS:\n"
+        "        text = text.replace(marker, ' ')\n"
+        "    text = re.sub(r'[\\n\\t]+', ' ', text)\n"
+        "    return re.sub(r'\\s+', ' ', text).strip()\n\n"
+        "def _compact_key(value):\n"
+        "    return re.sub(r'[^0-9a-zA-Z\\u4e00-\\u9fff]+', '', value.lower())\n\n"
+        "def _contains_any(text, items):\n"
+        "    lowered = text.lower()\n"
+        "    return any(item.lower() in lowered for item in items)\n\n"
+        "def _extract_tokens(text):\n"
+        "    tokens = []\n"
+        "    seen = set()\n"
+        "    for match in re.finditer(r'[\\u4e00-\\u9fff]{2,12}|[A-Za-z0-9_./:-]{2,32}', text):\n"
+        "        token = match.group(0).strip()\n"
+        "        lowered = token.lower()\n"
+        "        if lowered in STOPWORDS:\n"
+        "            continue\n"
+        "        compact = _compact_key(token)\n"
+        "        if len(compact) < 2 or compact in seen:\n"
+        "            continue\n"
+        "        seen.add(compact)\n"
+        "        tokens.append(token)\n"
+        "    return tokens[:12]\n\n"
+        "def _compose(base, tokens, extras, limit):\n"
+        "    ordered = []\n"
+        "    seen = set()\n"
+        "    for item in [base, *tokens, *extras]:\n"
+        "        text = _normalize_text(item)\n"
+        "        key = _compact_key(text)\n"
+        "        if not key or key in seen:\n"
+        "            continue\n"
+        "        seen.add(key)\n"
+        "        ordered.append(text)\n"
+        "        if len(ordered) >= limit:\n"
+        "            break\n"
+        "    return ' '.join(ordered)\n\n"
+        "def main(original_query, rewritten_query):\n"
+        "    original = _normalize_text(original_query)\n"
+        "    rewritten = _normalize_text(rewritten_query)\n"
+        "    source = f'{original} {rewritten}'.strip()\n"
+        "    base = rewritten or original\n"
+        "    tokens = _extract_tokens(source)\n"
+        "    shared_extras = ['规则', '原文', '条件', '证据', '编号']\n"
+        "    if _contains_any(source, TIME_HINTS):\n"
+        "        shared_extras.extend(['时间窗口', '工作日', '周一到周五'])\n"
+        "    if _contains_any(source, HTTP_HINTS):\n"
+        "        shared_extras.extend(['HTTP 200', '状态码', '探针', '网关'])\n"
+        "    if _contains_any(source, DECISION_HINTS):\n"
+        "        shared_extras.extend(['允许开放', '暂缓开放', '阻断项', '放行规则'])\n"
+        "    primary_query = _compose(base, tokens[:8], shared_extras[:4], 12)\n"
+        "    rule_query = _compose(base, tokens, shared_extras, 18)\n"
+        "    evidence_query = _compose(base, tokens, ['引用', '规则原文', '依据', '原句'], 18)\n"
+        "    return {\n"
+        "        'primary_query': primary_query or original or rewritten,\n"
+        "        'rule_query': rule_query or primary_query or original or rewritten,\n"
+        "        'evidence_query': evidence_query or rule_query or primary_query or original or rewritten,\n"
+        "        'query_profile': {\n"
+        "            'source_text': source,\n"
+        "            'token_count': len(tokens),\n"
+        "            'decision_like': _contains_any(source, DECISION_HINTS),\n"
+        "            'time_sensitive': _contains_any(source, TIME_HINTS),\n"
+        "            'http_sensitive': _contains_any(source, HTTP_HINTS),\n"
+        "        },\n"
+        "    }\n"
+    )
+
+
+def _complex_retrieval_merge_code() -> str:
+    return (
+        "import json\n\n"
+        "def _to_text(value):\n"
+        "    if value is None:\n"
+        "        return ''\n"
+        "    if isinstance(value, str):\n"
+        "        return value.strip()\n"
+        "    return json.dumps(value, ensure_ascii=False)\n\n"
+        "def _parse_payload(value):\n"
+        "    current = value\n"
+        "    for _ in range(3):\n"
+        "        if isinstance(current, (dict, list)):\n"
+        "            return current\n"
+        "        if not isinstance(current, str):\n"
+        "            return current\n"
+        "        candidate = current.strip()\n"
+        "        if not candidate:\n"
+        "            return None\n"
+        "        try:\n"
+        "            parsed = json.loads(candidate)\n"
+        "        except json.JSONDecodeError:\n"
+        "            return current\n"
+        "        if isinstance(parsed, str):\n"
+        "            current = parsed\n"
+        "            continue\n"
+        "        return parsed\n"
+        "    return current\n\n"
+        "def _extract_records(payload):\n"
+        "    if isinstance(payload, dict):\n"
+        "        records = payload.get('records')\n"
+        "        if isinstance(records, list):\n"
+        "            return records\n"
+        "        for key in ('data', 'result'):\n"
+        "            nested = payload.get(key)\n"
+        "            extracted = _extract_records(nested)\n"
+        "            if extracted:\n"
+        "                return extracted\n"
+        "    if isinstance(payload, list):\n"
+        "        return payload\n"
+        "    return []\n\n"
+        "def _record_content(record):\n"
+        "    if not isinstance(record, dict):\n"
+        "        return _to_text(record)\n"
+        "    metadata = record.get('metadata') if isinstance(record.get('metadata'), dict) else {}\n"
+        "    segment = record.get('segment') if isinstance(record.get('segment'), dict) else {}\n"
+        "    return _to_text(\n"
+        "        record.get('content')\n"
+        "        or record.get('text')\n"
+        "        or segment.get('content')\n"
+        "        or metadata.get('content')\n"
+        "    )\n\n"
+        "def _record_segment_id(record):\n"
+        "    if not isinstance(record, dict):\n"
+        "        return None\n"
+        "    metadata = record.get('metadata') if isinstance(record.get('metadata'), dict) else {}\n"
+        "    segment = record.get('segment') if isinstance(record.get('segment'), dict) else {}\n"
+        "    return record.get('segment_id') or metadata.get('segment_id') or segment.get('id')\n\n"
+        "def _record_score(record):\n"
+        "    if not isinstance(record, dict):\n"
+        "        return -1.0\n"
+        "    metadata = record.get('metadata') if isinstance(record.get('metadata'), dict) else {}\n"
+        "    for candidate in (record.get('score'), record.get('retrieve_score'), metadata.get('score')):\n"
+        "        if candidate is None or isinstance(candidate, bool):\n"
+        "            continue\n"
+        "        try:\n"
+        "            return float(candidate)\n"
+        "        except (TypeError, ValueError):\n"
+        "            continue\n"
+        "    return -1.0\n\n"
+        "def _record_document_name(record):\n"
+        "    if not isinstance(record, dict):\n"
+        "        return None\n"
+        "    metadata = record.get('metadata') if isinstance(record.get('metadata'), dict) else {}\n"
+        "    return record.get('document_name') or metadata.get('document_name')\n\n"
+        "def _dedupe_key(record):\n"
+        "    segment_id = _record_segment_id(record)\n"
+        "    if segment_id:\n"
+        "        return f'segment:{segment_id}'\n"
+        "    content = _record_content(record)\n"
+        "    if content:\n"
+        "        return f'content:{content[:400]}'\n"
+        "    return _to_text(record)[:400]\n\n"
+        "def _bucket(label, query, payload):\n"
+        "    parsed = _parse_payload(payload)\n"
+        "    return {\n"
+        "        'label': label,\n"
+        "        'query': _to_text(query),\n"
+        "        'payload': parsed,\n"
+        "        'records': _extract_records(parsed),\n"
+        "    }\n\n"
+        "def _preview_text(text, limit=1200):\n"
+        "    if len(text) <= limit:\n"
+        "        return text\n"
+        "    return text[:limit] + '...'\n\n"
+        "def main(primary_query, rule_query, evidence_query, primary_result, rule_result, evidence_result):\n"
+        "    buckets = [\n"
+        "        _bucket('主检索', primary_query, primary_result),\n"
+        "        _bucket('规则检索', rule_query, rule_result),\n"
+        "        _bucket('引用检索', evidence_query, evidence_result),\n"
+        "    ]\n"
+        "    merged = {}\n"
+        "    insertion_order = []\n"
+        "    for bucket in buckets:\n"
+        "        for record in bucket['records']:\n"
+        "            key = _dedupe_key(record)\n"
+        "            if key not in merged:\n"
+        "                merged[key] = {\n"
+        "                    'record': record,\n"
+        "                    'sources': [bucket['label']],\n"
+        "                    'queries': [bucket['query']] if bucket['query'] else [],\n"
+        "                }\n"
+        "                insertion_order.append(key)\n"
+        "            else:\n"
+        "                if bucket['label'] not in merged[key]['sources']:\n"
+        "                    merged[key]['sources'].append(bucket['label'])\n"
+        "                if bucket['query'] and bucket['query'] not in merged[key]['queries']:\n"
+        "                    merged[key]['queries'].append(bucket['query'])\n"
+        "    ranked = sorted(\n"
+        "        [merged[key] for key in insertion_order],\n"
+        "        key=lambda item: _record_score(item['record']),\n"
+        "        reverse=True,\n"
+        "    )\n"
+        "    context_blocks = []\n"
+        "    evidence_items = []\n"
+        "    merged_records = []\n"
+        "    for item in ranked[:12]:\n"
+        "        record = item['record']\n"
+        "        merged_records.append(record)\n"
+        "        score = _record_score(record)\n"
+        "        content = _preview_text(_record_content(record) or '原文未说明')\n"
+        "        segment_id = _record_segment_id(record) or 'unknown'\n"
+        "        document_name = _record_document_name(record) or 'unknown'\n"
+        "        context_blocks.append(\n"
+        "            f\"[来源] {' / '.join(item['sources'])}\\n\"\n"
+        "            f\"[查询] {' | '.join(item['queries']) or 'unknown'}\\n\"\n"
+        "            f\"[segment_id] {segment_id}\\n\"\n"
+        "            f\"[document] {document_name}\\n\"\n"
+        "            f\"[score] {score if score >= 0 else 'unknown'}\\n\"\n"
+        "            f\"[内容] {content}\"\n"
+        "        )\n"
+        "        evidence_items.append(\n"
+        "            {\n"
+        "                'segment_id': None if segment_id == 'unknown' else segment_id,\n"
+        "                'document_name': None if document_name == 'unknown' else document_name,\n"
+        "                'sources': item['sources'],\n"
+        "                'queries': item['queries'][:3],\n"
+        "                'score': None if score < 0 else score,\n"
+        "                'content_preview': content,\n"
+        "            }\n"
+        "        )\n"
+        "    query_buckets = [\n"
+        "        {\n"
+        "            'label': bucket['label'],\n"
+        "            'query': bucket['query'],\n"
+        "            'record_count': len(bucket['records']),\n"
+        "        }\n"
+        "        for bucket in buckets\n"
+        "    ]\n"
+        "    context = '\\n\\n'.join(context_blocks) if context_blocks else '未检索到可用证据。'\n"
+        "    return {\n"
+        "        'context': context,\n"
+        "        'evidence_summary': {\n"
+        "            'query_count': len(buckets),\n"
+        "            'record_count': len(merged_records),\n"
+        "            'items': evidence_items,\n"
+        "            'query_buckets': query_buckets,\n"
+        "        },\n"
+        "        'merged_payload': {\n"
+        "            'records': merged_records,\n"
+        "            'query_buckets': query_buckets,\n"
+        "            'evidence_items': evidence_items,\n"
         "        },\n"
         "    }\n"
     )

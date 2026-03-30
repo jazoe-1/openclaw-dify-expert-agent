@@ -3,6 +3,7 @@ from __future__ import annotations
 from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path
+import re
 from typing import Any
 
 from openclaw_dify_expert_agent.application.services.advanced_node_validation import (
@@ -186,6 +187,86 @@ class ExpertTaskExecutorService:
                     run_error="Route selected a reusable workflow record that no longer exists.",
                 )
 
+            blueprint = self._find_blueprint(artifact.blueprint_id, blueprints)
+            if self._should_rebind_dataset_for_uploaded_sample(
+                request=request,
+                artifact=artifact,
+                blueprint=blueprint,
+            ):
+                if blueprint is None:
+                    return ExpertTaskResult(
+                        route=route,
+                        exploration_memory=memory,
+                        reused_artifact=artifact,
+                        run_status="failed",
+                        run_error=(
+                            "Reusable workflow selected for uploaded knowledge rebinding, "
+                            f"but blueprint {artifact.blueprint_id} is no longer registered."
+                        ),
+                    )
+
+                rebuild_request = self._hydrate_rebuild_request(
+                    request=request,
+                    artifact=artifact,
+                )
+                missing_inputs = self._missing_blueprint_inputs(
+                    blueprint=blueprint,
+                    request=rebuild_request,
+                )
+                if missing_inputs:
+                    return ExpertTaskResult(
+                        route=route,
+                        exploration_memory=memory,
+                        reused_artifact=artifact,
+                        run_status="failed",
+                        run_error=(
+                            "Reusable workflow template matched the uploaded knowledge task, "
+                            f"but rebuilding still needs inputs: {', '.join(missing_inputs)}"
+                        ),
+                    )
+
+                self._record_event(
+                    event_type="expert.reuse.rebind_requested",
+                    payload={
+                        "artifact_record_id": artifact.record_id,
+                        "blueprint_id": blueprint.blueprint_id,
+                        "app_id": artifact.app_id,
+                    },
+                )
+                rebuild_route = TaskRouteDecision(
+                    action=TASK_ROUTE_BUILD_BLUEPRINT,
+                    reason=(
+                        f"Reusable workflow {artifact.app_name} matched the task, "
+                        "but the uploaded knowledge source requires dataset rebinding before execution."
+                    ),
+                    blueprint_id=blueprint.blueprint_id,
+                    artifact_record_id=artifact.record_id,
+                    required_capabilities=route.required_capabilities or blueprint.required_capabilities,
+                    recommended_model_profile=request.model_profile.strip() or route.recommended_model_profile,
+                    confidence=route.confidence,
+                    planning_source=route.planning_source,
+                    planning_summary=route.planning_summary,
+                    intent_tags=route.intent_tags,
+                    strategy_hints=route.strategy_hints,
+                    feasibility_profile=route.feasibility_profile,
+                    feasibility_summary=route.feasibility_summary,
+                    feasibility_warnings=route.feasibility_warnings,
+                    execution_contract_summary=route.execution_contract_summary,
+                )
+                rebuilt = self._run_quality_gated_build(
+                    request=rebuild_request,
+                    blueprint=blueprint,
+                    route=rebuild_route,
+                    exploration_memory=memory,
+                    available_blueprints=blueprints,
+                )
+                rebuilt.reused_artifact = (
+                    self._state.increment_reuse(artifact.record_id) or artifact
+                    if rebuilt.quality_gate_passed
+                    else artifact
+                )
+                return rebuilt
+
             validation_query = request.validation_query.strip() or request.task.strip()
             workflow_result = self._published_workflows.run(
                 app_id=artifact.app_id,
@@ -194,7 +275,6 @@ class ExpertTaskExecutorService:
                 inputs=self._reuse_inputs(request=request, artifact=artifact, validation_query=validation_query),
                 runtime_files=request.runtime_files if artifact.input_contract.accepts_runtime_files else None,
             )
-            blueprint = self._find_blueprint(artifact.blueprint_id, blueprints)
             evaluation = self._evaluator.evaluate(
                 request=request,
                 route=route,
@@ -1042,8 +1122,11 @@ class ExpertTaskExecutorService:
                 accepts_runtime_files=False,
                 supported_file_kinds=[FILE_KIND_DOCUMENT],
                 runtime_file_mode=RUNTIME_FILE_MODE_DATASET_BOUND,
-                reusable_with_new_file_inputs=False,
-                notes=["This workflow is bound to a specific dataset or uploaded knowledge source."],
+                reusable_with_new_file_inputs=True,
+                notes=[
+                    "This workflow is bound to a dataset at execution time.",
+                    "A new uploaded knowledge source can be rebound by reusing the artifact as a template.",
+                ],
             )
         return WorkflowInputContract(
             accepted_inputs=["query"],
@@ -1063,7 +1146,9 @@ class ExpertTaskExecutorService:
         request: ExpertTaskRequest,
         artifact: WorkflowArtifactRecord,
     ) -> ExpertTaskRequest:
-        dataset_id = request.dataset_id or next(iter(artifact.bound_dataset_ids), None)
+        dataset_id = request.dataset_id
+        if dataset_id is None and not request.sample_path:
+            dataset_id = next(iter(artifact.bound_dataset_ids), None)
         service_url_template = request.service_url_template or next(iter(artifact.external_service_urls), None)
 
         provider_id = request.provider_id
@@ -1081,6 +1166,26 @@ class ExpertTaskExecutorService:
             provider_id=provider_id,
             tool_name=tool_name,
         )
+
+    @staticmethod
+    def _should_rebind_dataset_for_uploaded_sample(
+        *,
+        request: ExpertTaskRequest,
+        artifact: WorkflowArtifactRecord,
+        blueprint: CapabilityBlueprint | None,
+    ) -> bool:
+        if request.dataset_id or not request.sample_path:
+            return False
+        if artifact.input_contract.runtime_file_mode != RUNTIME_FILE_MODE_DATASET_BOUND:
+            return False
+        if artifact.input_contract.reusable_with_new_file_inputs:
+            return True
+        normalized_strategy = (
+            (None if blueprint is None else blueprint.build_strategy)
+            or artifact.scenario
+            or ""
+        ).strip().lower()
+        return normalized_strategy in {"knowledge-native", "knowledge-api", "complex", "advanced-suite"}
 
     @staticmethod
     def _missing_blueprint_inputs(
@@ -1139,10 +1244,51 @@ class ExpertTaskExecutorService:
 
     @staticmethod
     def _combine_suite_result(suite) -> WorkflowSpecResult:
+        iteration_output = suite.iteration_workflow.workflow_result.run_outputs
+        loop_output = suite.loop_workflow.workflow_result.run_outputs
+        native_output = suite.native_knowledge_workflow.workflow_result.run_outputs
+        iteration_items = ExpertTaskExecutorService._suite_iteration_items(iteration_output)
+        loop_value = ExpertTaskExecutorService._suite_loop_value(loop_output)
+        evidence = ExpertTaskExecutorService._suite_evidence_records(native_output)
+        codename = ExpertTaskExecutorService._suite_project_codename(native_output, evidence)
+        text = ExpertTaskExecutorService._suite_summary_text(
+            codename=codename,
+            iteration_items=iteration_items,
+            loop_value=loop_value,
+            evidence=evidence,
+        )
         outputs = {
-            "iteration": suite.iteration_workflow.workflow_result.run_outputs,
-            "loop": suite.loop_workflow.workflow_result.run_outputs,
-            "native_knowledge": suite.native_knowledge_workflow.workflow_result.run_outputs,
+            "text": text,
+            "structured_output": {
+                "project_codename": codename,
+                "iteration_output_items": iteration_items,
+                "loop_output_value": loop_value,
+                "evidence": evidence,
+            },
+            "iteration": {
+                "items": iteration_items,
+                "summary": (
+                    "迭代节点会逐项处理输入数组，当前输出为："
+                    + ("、".join(iteration_items) if iteration_items else "未获取到迭代结果。")
+                ),
+            },
+            "loop": {
+                "num": loop_value,
+                "summary": (
+                    f"循环节点会持续更新 num 变量直到满足结束条件，当前最终输出为：{loop_value}。"
+                    if loop_value is not None
+                    else "未获取到循环节点的最终数值输出。"
+                ),
+            },
+            "native_knowledge": {
+                "project_codename": codename,
+                "summary": (
+                    f"知识库检索确认项目代号为 {codename}。"
+                    if codename
+                    else "知识库检索已执行，但未能从结果中稳定提取项目代号。"
+                ),
+                "evidence": evidence,
+            },
         }
         statuses = [
             suite.iteration_workflow.workflow_result.run_status,
@@ -1171,6 +1317,158 @@ class ExpertTaskExecutorService:
             run_error=" | ".join(errors) if errors else None,
             published=suite.native_knowledge_workflow.workflow_result.published,
             published_at=suite.native_knowledge_workflow.workflow_result.published_at,
+        )
+
+    @staticmethod
+    def _suite_iteration_items(payload: dict[str, Any]) -> list[str]:
+        items = payload.get("items")
+        if isinstance(items, list):
+            normalized = [str(item).strip() for item in items if str(item).strip()]
+            if normalized:
+                return normalized
+        text = payload.get("text")
+        if isinstance(text, str) and text.strip():
+            return [text.strip()]
+        return []
+
+    @staticmethod
+    def _suite_loop_value(payload: dict[str, Any]) -> int | float | str | None:
+        value = payload.get("num")
+        if isinstance(value, (int, float)) and not isinstance(value, bool):
+            return value
+        if isinstance(value, str) and value.strip():
+            return value.strip()
+        return None
+
+    @classmethod
+    def _suite_evidence_records(cls, payload: dict[str, Any]) -> list[dict[str, str]]:
+        records: list[dict[str, str]] = []
+        seen: set[tuple[str, str, str]] = set()
+
+        def visit(value: Any) -> None:
+            if isinstance(value, dict):
+                record = cls._suite_evidence_record(value)
+                if record is not None:
+                    key = (
+                        record.get("document", ""),
+                        record.get("segment_id", ""),
+                        record.get("snippet", ""),
+                    )
+                    if key not in seen:
+                        seen.add(key)
+                        records.append(record)
+                for child in value.values():
+                    visit(child)
+            elif isinstance(value, list):
+                for item in value:
+                    visit(item)
+
+        visit(payload)
+        return records[:2]
+
+    @staticmethod
+    def _suite_evidence_record(payload: dict[str, Any]) -> dict[str, str] | None:
+        document = str(
+            payload.get("document_name")
+            or payload.get("document")
+            or payload.get("name")
+            or payload.get("title")
+            or ""
+        ).strip()
+        segment_id = str(payload.get("segment_id") or payload.get("segmentId") or "").strip()
+        snippet = ""
+        for key in ("content", "snippet", "text", "answer", "result", "output"):
+            value = payload.get(key)
+            if isinstance(value, str) and value.strip():
+                snippet = re.sub(r"\s+", " ", value).strip()
+                break
+        snippet = snippet[:180]
+        if not (document or segment_id or snippet):
+            return None
+        return {
+            "document": document,
+            "segment_id": segment_id,
+            "snippet": snippet,
+        }
+
+    @classmethod
+    def _suite_project_codename(
+        cls,
+        payload: dict[str, Any],
+        evidence: list[dict[str, str]],
+    ) -> str | None:
+        patterns = (
+            re.compile(r"(?:项目代号|代号)\s*[:：]\s*([A-Za-z0-9_-]{2,})", re.IGNORECASE),
+            re.compile(r"(?:project codename|codename)\s*[:：]\s*([A-Za-z0-9_-]{2,})", re.IGNORECASE),
+            re.compile(r"回答[“\"']?([A-Za-z0-9_-]{2,})[”\"']?", re.IGNORECASE),
+        )
+        texts = cls._suite_text_fragments(payload)
+        texts.extend(item.get("snippet", "") for item in evidence if item.get("snippet"))
+        for text in texts:
+            for pattern in patterns:
+                match = pattern.search(text)
+                if match:
+                    return match.group(1)
+        return None
+
+    @classmethod
+    def _suite_text_fragments(cls, payload: Any) -> list[str]:
+        parts: list[str] = []
+
+        def visit(value: Any) -> None:
+            if isinstance(value, str) and value.strip():
+                parts.append(value.strip())
+                return
+            if isinstance(value, dict):
+                for child in value.values():
+                    visit(child)
+                return
+            if isinstance(value, list):
+                for item in value:
+                    visit(item)
+
+        visit(payload)
+        deduped: list[str] = []
+        seen: set[str] = set()
+        for item in parts:
+            if item not in seen:
+                seen.add(item)
+                deduped.append(item)
+        return deduped
+
+    @staticmethod
+    def _suite_summary_text(
+        *,
+        codename: str | None,
+        iteration_items: list[str],
+        loop_value: int | float | str | None,
+        evidence: list[dict[str, str]],
+    ) -> str:
+        evidence_lines = []
+        for item in evidence:
+            detail = item.get("document", "") or "unknown-document"
+            if item.get("segment_id"):
+                detail = f"{detail} (segment_id: {item['segment_id']})"
+            snippet = item.get("snippet", "")
+            if snippet:
+                detail = f"{detail}: {snippet}"
+            evidence_lines.append(detail)
+        if not evidence_lines:
+            evidence_lines.append("未提取到可展示的知识库引用证据。")
+        return "\n\n".join(
+            [
+                f"项目代号：{codename or '未从知识库检索结果中明确提取。'}",
+                (
+                    "迭代节点输出说明：迭代节点会逐项处理输入数组，当前输出为："
+                    + ("、".join(iteration_items) if iteration_items else "未获取到迭代结果。")
+                ),
+                (
+                    f"循环节点输出说明：循环节点会持续更新 num 变量直到满足结束条件，当前最终输出为：{loop_value}。"
+                    if loop_value is not None
+                    else "循环节点输出说明：未获取到循环节点的最终数值输出。"
+                ),
+                "引用证据：\n" + "\n".join(evidence_lines),
+            ]
         )
 
     @staticmethod

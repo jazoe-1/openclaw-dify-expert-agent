@@ -17,6 +17,7 @@ from openclaw_dify_expert_agent.infrastructure.dify.structured_response_packager
 
 class HttpServiceWorkflowService:
     def __init__(self, dify: DifyClient) -> None:
+        self._dify = dify
         self._workflow_spec = WorkflowSpecService(dify)
         self._model_selection = LLMModelSelectionService(dify)
 
@@ -37,7 +38,8 @@ class HttpServiceWorkflowService:
         quality_prompt_suffix: str = "",
         task_profile: TaskFeasibilityProfile | None = None,
     ) -> WorkflowSpecResult:
-        graph = build_http_service_workflow_graph(service_url_template=service_url_template)
+        runtime_service_url_template = self._dify.normalize_workflow_runtime_url(service_url_template)
+        graph = build_http_service_workflow_graph(service_url_template=runtime_service_url_template)
         if synthesize_response:
             _, model = self._model_selection.select_model(
                 profile=model_profile,

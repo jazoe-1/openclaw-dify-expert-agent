@@ -5,12 +5,12 @@ from openclaw_dify_expert_agent.application.services.complex_output_contract imp
 from openclaw_dify_expert_agent.domain.feasibility import TaskFeasibilityProfile
 
 
-def test_complex_output_contract_uses_default_sections_without_forcing_packager() -> None:
+def test_complex_output_contract_uses_default_sections_and_packager() -> None:
     contract = build_complex_capability_output_contract()
 
     assert contract.display_sections == default_complex_response_sections()
-    assert contract.packager_sections == []
-    assert "结论、证据、运行检查" in contract.synthesis_system_prompt
+    assert contract.packager_sections == default_complex_response_sections()
+    assert "风险与下一步" in contract.synthesis_system_prompt
     assert "无论标题如何命名" in contract.synthesis_system_prompt
     assert "输出要求" in contract.synthesis_user_prompt_suffix
 

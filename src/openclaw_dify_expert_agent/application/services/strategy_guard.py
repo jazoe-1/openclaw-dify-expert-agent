@@ -375,7 +375,6 @@ class StrategyGuardService:
         if profile.risk_level == "high" and blueprint.build_strategy == "minimal":
             issues.append("高风险任务不能走 minimal 单轮直答工作流。")
         return issues
-
     def resolve_model_profile(
         self,
         *,
