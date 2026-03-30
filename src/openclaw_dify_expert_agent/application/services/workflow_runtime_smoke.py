@@ -52,7 +52,7 @@ class WorkflowRuntimeSmokeService:
 
         gateway_display_url = self._gateway_http_probe_url(self._settings.openclaw_gateway_url)
         gateway_runtime_url = self._dify.normalize_workflow_runtime_url(gateway_display_url)
-        service_display_url = self._settings.workflow_service_api_base_url
+        service_display_url = self._workflow_service_probe_url(self._settings.workflow_service_api_base_url)
         service_runtime_url = self._dify.normalize_workflow_runtime_url(service_display_url)
         expectations = [
             _SmokeProbeExpectation(
@@ -70,7 +70,7 @@ class WorkflowRuntimeSmokeService:
                 configured_url=service_display_url,
                 runtime_url=service_runtime_url,
                 accepted_status_range=(200, 499),
-                success_detail="Workflow runtime can reach the configured Dify workflow service base URL.",
+                success_detail="Workflow runtime can reach the configured Dify workflow service probe endpoint.",
                 failure_hint="Check DIFY_WORKFLOW_SERVICE_API_BASE_URL and container-visible hostnames for the target deployment.",
             ),
         ]
@@ -148,6 +148,13 @@ class WorkflowRuntimeSmokeService:
             scheme = "http"
         path = parsed.path or "/"
         return parsed._replace(scheme=scheme, path=path).geturl()
+
+    @staticmethod
+    def _workflow_service_probe_url(base_url: str | None) -> str:
+        normalized_base_url = str(base_url or "").strip().rstrip("/")
+        if not normalized_base_url:
+            return "/v1/parameters"
+        return f"{normalized_base_url}/v1/parameters"
 
     def _build_graph(self, *, gateway_runtime_url: str, service_runtime_url: str) -> dict[str, Any]:
         return {

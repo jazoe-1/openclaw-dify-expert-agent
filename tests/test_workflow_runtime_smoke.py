@@ -83,14 +83,14 @@ def test_workflow_runtime_smoke_service_runs_runtime_connectivity_probes() -> No
     assert all(probe.status == ProbeStatus.OK for probe in probes)
     assert probes[0].metadata["configured_url"] == "http://127.0.0.1:18789/health"
     assert probes[0].metadata["runtime_url"] == "http://host.docker.internal:18789/health"
-    assert probes[1].metadata["configured_url"] == "http://api:5001"
+    assert probes[1].metadata["configured_url"] == "http://api:5001/v1/parameters"
     assert probes[1].metadata["status_code"] == 401
     assert client.deleted_app_id == "app-1"
     assert client.synced_graph is not None
     http_gateway = next(node for node in client.synced_graph["nodes"] if node.get("id") == "http_gateway_1")
     http_service = next(node for node in client.synced_graph["nodes"] if node.get("id") == "http_service_1")
     assert http_gateway["data"]["url"] == "http://host.docker.internal:18789/health"
-    assert http_service["data"]["url"] == "http://api:5001"
+    assert http_service["data"]["url"] == "http://api:5001/v1/parameters"
     assert http_gateway["data"]["retry_config"] == {"retry_enabled": False, "max_retries": 0, "retry_interval": 0}
     assert http_service["data"]["retry_config"] == {"retry_enabled": False, "max_retries": 0, "retry_interval": 0}
     assert http_gateway["data"]["timeout"] == {
