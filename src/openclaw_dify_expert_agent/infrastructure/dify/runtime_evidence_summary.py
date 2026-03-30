@@ -1,12 +1,14 @@
 from __future__ import annotations
 
 
-def build_complex_runtime_evidence_code(configured_http_url: str) -> str:
+def build_complex_runtime_evidence_code(configured_http_url: str, *, display_http_url: str | None = None) -> str:
+    normalized_display_url = display_http_url or configured_http_url
     return (
         "import json\n"
         "import re\n\n"
-        f"CONFIGURED_HTTP_URL = {configured_http_url!r}\n\n"
-        "TIME_RE = re.compile(r'(20\\d{2}[-/年]\\d{1,2}[-/月]\\d{1,2}(?:日)?(?:[ T]\\d{1,2}:\\d{2}(?::\\d{2})?)?)')\n\n"
+        f"DISPLAY_HTTP_URL = {normalized_display_url!r}\n"
+        f"RUNTIME_HTTP_URL = {configured_http_url!r}\n\n"
+        "TIME_RE = re.compile(r'(20\\d{2}[-/\\u5e74]\\d{1,2}[-/\\u6708]\\d{1,2}(?:\\u65e5?(?:[ T]\\d{1,2}:\\d{2}(?::\\d{2})?)?)?)')\n\n"
         "def _to_text(value):\n"
         "    if value is None:\n"
         "        return ''\n"
@@ -121,6 +123,7 @@ def build_complex_runtime_evidence_code(configured_http_url: str) -> str:
         "    status_code = _extract_status_code(http_dict, http_status_code)\n"
         "    response_time_ms = _extract_response_time_ms(http_headers_dict)\n"
         "    timestamp = _extract_timestamp(current_time_text)\n"
+        "    observed_url = _to_text(http_dict.get('url'))\n"
         "    summary = {\n"
         "        'query': {\n"
         "            'original': _to_text(original_query),\n"
@@ -143,7 +146,11 @@ def build_complex_runtime_evidence_code(configured_http_url: str) -> str:
         "            'status_code_available': status_code is not None,\n"
         "            'response_time_ms': response_time_ms,\n"
         "            'response_time_available': response_time_ms is not None,\n"
-        "            'url': _to_text(http_dict.get('url')) or CONFIGURED_HTTP_URL,\n"
+        "            'url': DISPLAY_HTTP_URL or observed_url or RUNTIME_HTTP_URL,\n"
+        "            'display_url': DISPLAY_HTTP_URL,\n"
+        "            'runtime_url': RUNTIME_HTTP_URL,\n"
+        "            'observed_url': observed_url,\n"
+        "            'runtime_url_rewritten': bool(DISPLAY_HTTP_URL and RUNTIME_HTTP_URL and DISPLAY_HTTP_URL != RUNTIME_HTTP_URL),\n"
         "            'args': args,\n"
         "            'headers': {\n"
         "                'content_type': http_headers_dict.get('content-type'),\n"
@@ -158,7 +165,7 @@ def build_complex_runtime_evidence_code(configured_http_url: str) -> str:
         "            'http_response_available': bool(http_dict),\n"
         "            'http_status_available': status_code is not None,\n"
         "            'query_echo_matches': bool(args) and _to_text(args.get('rewritten')) == _to_text(rewritten_query),\n"
-        "            'http_url_available': bool(_to_text(http_dict.get('url')) or CONFIGURED_HTTP_URL),\n"
+        "            'http_url_available': bool(DISPLAY_HTTP_URL or observed_url or RUNTIME_HTTP_URL),\n"
         "        },\n"
         "    }\n"
         "    return {'summary': summary}\n"

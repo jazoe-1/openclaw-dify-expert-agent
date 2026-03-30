@@ -53,6 +53,7 @@ environment variables first and then auto-discovers a reasonable OpenClaw layout
 - Dify target resolution:
   - `DIFY_BASE_URL`
   - Optional `DIFY_WORKFLOW_SERVICE_API_BASE_URL` when workflow HTTP nodes must reach Dify through a different host name from inside Docker. For the standard Docker Compose deployment, prefer `http://api:5001`
+  - Optional `DIFY_WORKFLOW_HOST_ALIAS` when workflow HTTP nodes must reach host-side services such as a local OpenClaw gateway from inside Docker. The default is `host.docker.internal`
   - `DIFY_CONSOLE_TOKEN` or `DIFY_EMAIL` + `DIFY_PASSWORD`
   - Optional workflow block catalog extension via `DIFY_WORKFLOW_BLOCK_CATALOG_PATH` or `DIFY_EXTRA_WORKFLOW_BLOCK_TYPES`
 
@@ -211,6 +212,7 @@ $env:DIFY_WORKFLOW_SERVICE_API_BASE_URL="http://api:5001"
 ```
 
 The separate `DIFY_WORKFLOW_SERVICE_API_BASE_URL` is important when Dify is deployed in Docker and workflow HTTP nodes cannot reliably call the same hostname used by the desktop-side console client. On the standard local Docker deployment, `http://api:5001` is the preferred in-cluster address. Use `http://host.docker.internal` only when your own deployment topology actually requires it.
+When the workflow runtime must call host-side services, the runtime URL rewrite uses `DIFY_WORKFLOW_HOST_ALIAS`. The default is `host.docker.internal`, but Linux hosts or custom Docker networks may need a different alias.
 The default answer prompts now prefer Simplified Chinese, and the expert-layer knowledge graphs
 rewrite user queries into retrieval-oriented Chinese/English mixed search queries before calling
 the native knowledge node or the dataset retrieve API. Retrieval recall still depends on the

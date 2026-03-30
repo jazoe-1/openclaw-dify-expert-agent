@@ -31,10 +31,11 @@ Dify settings resolve in this order:
 2. Create a new virtual environment and run `pip install -e .[dev]`.
 3. Set the new OpenClaw and Dify environment variables for that machine.
 4. If Dify workflows need to call Dify service APIs from inside Docker, set `DIFY_WORKFLOW_SERVICE_API_BASE_URL` to a hostname reachable from the container. For the standard Docker Compose deployment, prefer `http://api:5001`. Use `http://host.docker.internal` only when your own deployment topology requires it.
-5. Run `ocde health --json`.
-6. Run `ocde install-skill`.
-7. Optionally import a previously exported expert-state bundle if you want to carry over exploration memory and reusable workflow metadata.
-8. Run a real workflow build and validation before handing the skill to users.
+5. If the workflow runtime must call host-side services such as a local OpenClaw gateway, set `DIFY_WORKFLOW_HOST_ALIAS` to a hostname that containers on the target machine can resolve. The default is `host.docker.internal`, but Linux hosts or custom Docker networks may need a different alias.
+6. Run `ocde health --json`. The health check now includes a temporary runtime smoke workflow so it can catch workflow-side connectivity issues before you hand the skill to users.
+7. Run `ocde install-skill`.
+8. Optionally import a previously exported expert-state bundle if you want to carry over exploration memory and reusable workflow metadata.
+9. Run a real workflow build and validation before handing the skill to users.
 
 ## Important note about the installed skill
 

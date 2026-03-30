@@ -71,6 +71,7 @@ from openclaw_dify_expert_agent.application.services.runtime_file_ingestion impo
 from openclaw_dify_expert_agent.application.services.task_router import TaskRouterService
 from openclaw_dify_expert_agent.application.services.test_workflow_cleanup import WorkflowCleanupService
 from openclaw_dify_expert_agent.application.services.tool_workflow import ToolWorkflowService
+from openclaw_dify_expert_agent.application.services.workflow_runtime_smoke import WorkflowRuntimeSmokeService
 from openclaw_dify_expert_agent.application.services.workflow_fragment_catalog import (
     WorkflowFragmentCatalogService,
 )
@@ -132,6 +133,15 @@ def _workflow_spec(settings: Settings) -> WorkflowSpecService:
 
 def _workspace_resources(settings: Settings) -> WorkspaceResourceCatalogService:
     return WorkspaceResourceCatalogService(_dify(settings))
+
+
+def _healthcheck(settings: Settings) -> HealthcheckService:
+    dify = _dify(settings)
+    return HealthcheckService(
+        _openclaw(settings),
+        dify,
+        runtime_smoke=WorkflowRuntimeSmokeService(settings, dify),
+    )
 
 
 def _http_service_workflow(settings: Settings) -> HttpServiceWorkflowService:
@@ -238,7 +248,7 @@ def _expert_executor(settings: Settings) -> ExpertTaskExecutorService:
 
 def _expert_e2e_validation(settings: Settings) -> ExpertE2EValidationService:
     return ExpertE2EValidationService(
-        healthcheck=HealthcheckService(_openclaw(settings), _dify(settings)),
+        healthcheck=_healthcheck(settings),
         executor=_expert_executor(settings),
         report_dir=settings.runtime_dir / "e2e-reports",
     )
@@ -364,7 +374,7 @@ def bootstrap(install_skill: bool = typer.Option(False, help="Install the skill 
 @app.command()
 def health(as_json: bool = typer.Option(False, "--json", help="Print JSON instead of text.")) -> None:
     settings = _settings()
-    service = HealthcheckService(_openclaw(settings), _dify(settings))
+    service = _healthcheck(settings)
     report = service.run()
 
     if as_json:

@@ -193,6 +193,19 @@ def test_normalize_workflow_runtime_url_keeps_localhost_for_remote_dify() -> Non
     assert rewritten == "http://127.0.0.1:18789/health"
 
 
+def test_normalize_workflow_runtime_url_uses_configured_host_alias() -> None:
+    client = DifyClient(
+        Settings(
+            dify_base_url="http://127.0.0.1",
+            dify_workflow_host_alias="docker-host.local",
+        )
+    )
+
+    rewritten = client.normalize_workflow_runtime_url("http://localhost:18789/health")
+
+    assert rewritten == "http://docker-host.local:18789/health"
+
+
 def test_delete_dataset_falls_back_to_post_delete_endpoint() -> None:
     client = DifyClient(Settings(dify_base_url="http://127.0.0.1"))
     client._client = FakeRequestClient(

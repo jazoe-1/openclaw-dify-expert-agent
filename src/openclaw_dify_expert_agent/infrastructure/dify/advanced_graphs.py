@@ -795,6 +795,7 @@ def build_complex_capability_workflow_graph(
     service_api_base_url: str,
     retrieval_model: dict[str, Any],
     external_service_url: str,
+    display_external_service_url: str | None = None,
     model_provider: str,
     model_name: str,
     time_tool_provider_id: str,
@@ -999,7 +1000,10 @@ def build_complex_capability_workflow_graph(
                 node_id="runtime_evidence_1",
                 title="运行证据汇总",
                 description="把知识库、时间和 HTTP 结果整理成稳定的结构化证据摘要",
-                code=build_complex_runtime_evidence_code(external_service_url),
+                code=build_complex_runtime_evidence_code(
+                    external_service_url,
+                    display_http_url=display_external_service_url or external_service_url,
+                ),
                 outputs={"summary": {"type": "object", "children": None}},
                 variables=[
                     {"variable": "original_query", "value_selector": ["start", "query"]},

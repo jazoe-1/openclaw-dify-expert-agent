@@ -301,7 +301,7 @@ def test_complex_capability_workflow_rewrites_host_local_probe_url_for_runtime(t
         external_service_url="http://127.0.0.1:18789/health",
     )
 
-    assert result.external_service_url == "http://host.docker.internal:18789/health"
+    assert result.external_service_url == "http://127.0.0.1:18789/health"
     assert client.synced_graph is not None
     http_probe = next(
         node
@@ -327,7 +327,28 @@ def test_complex_capability_workflow_embeds_probe_url_into_runtime_evidence_code
         for node in client.synced_graph["nodes"]
         if isinstance(node, dict) and node.get("id") == "runtime_evidence_1"
     )
-    assert "CONFIGURED_HTTP_URL = 'http://host.docker.internal:18789/health'" in runtime_evidence_node["data"]["code"]
+    assert "DISPLAY_HTTP_URL = 'http://host.docker.internal:18789/health'" in runtime_evidence_node["data"]["code"]
+    assert "RUNTIME_HTTP_URL = 'http://host.docker.internal:18789/health'" in runtime_evidence_node["data"]["code"]
+
+
+def test_complex_capability_workflow_embeds_display_probe_url_into_runtime_evidence_code() -> None:
+    client = FakeDifyClient()
+
+    ComplexCapabilityWorkflowService(client).build_existing_dataset_workflow(
+        app_name="Complex Runtime Evidence Display URL",
+        validation_query="Return runtime checks.",
+        dataset_id="dataset-1",
+        external_service_url="http://127.0.0.1:18789/health",
+    )
+
+    assert client.synced_graph is not None
+    runtime_evidence_node = next(
+        node
+        for node in client.synced_graph["nodes"]
+        if isinstance(node, dict) and node.get("id") == "runtime_evidence_1"
+    )
+    assert "DISPLAY_HTTP_URL = 'http://127.0.0.1:18789/health'" in runtime_evidence_node["data"]["code"]
+    assert "RUNTIME_HTTP_URL = 'http://host.docker.internal:18789/health'" in runtime_evidence_node["data"]["code"]
 
 
 def test_complex_capability_workflow_existing_dataset_path_uses_default_model_selection() -> None:

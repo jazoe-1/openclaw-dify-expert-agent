@@ -101,7 +101,7 @@ class ComplexCapabilityWorkflowService:
 
         return ComplexWorkflowValidationResult(
             dataset=prepared,
-            external_service_url=runtime_external_service_url,
+            external_service_url=external_service_url,
             time_tool_provider_id=time_tool["provider_id"],
             time_tool_name=time_tool["tool_name"],
             workflow_result=workflow_result,
@@ -170,6 +170,7 @@ class ComplexCapabilityWorkflowService:
             service_api_base_url=self._dify.service_api_base_url(),
             retrieval_model=normalized_retrieval_model,
             external_service_url=runtime_external_service_url,
+            display_external_service_url=external_service_url,
             model_provider=str(model["provider"]),
             model_name=str(model["model"]),
             time_tool_provider_id=time_tool["provider_id"],
