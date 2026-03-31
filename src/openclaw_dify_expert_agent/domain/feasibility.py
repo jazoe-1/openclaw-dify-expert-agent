@@ -265,6 +265,8 @@ class BlueprintCapabilityContract:
     supports_structured_output: bool = False
     supports_side_effect_execution: bool = False
     preferred_model_profile: str = "small_text"
+    upgrade_tracks: list[str] = field(default_factory=list)
+    auto_upgrade_rank: int = 0
     fallback_blueprint_ids: list[str] = field(default_factory=list)
 
     def to_mapping(self) -> dict[str, Any]:
@@ -281,6 +283,8 @@ class BlueprintCapabilityContract:
             "supports_structured_output": self.supports_structured_output,
             "supports_side_effect_execution": self.supports_side_effect_execution,
             "preferred_model_profile": self.preferred_model_profile,
+            "upgrade_tracks": self.upgrade_tracks,
+            "auto_upgrade_rank": self.auto_upgrade_rank,
             "fallback_blueprint_ids": self.fallback_blueprint_ids,
         }
 

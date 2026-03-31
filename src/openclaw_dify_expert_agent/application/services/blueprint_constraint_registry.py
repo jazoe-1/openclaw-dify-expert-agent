@@ -24,6 +24,8 @@ class BlueprintConstraintRegistryService:
                 max_direct_prompt_tokens=3500,
                 supports_structured_output=True,
                 preferred_model_profile=MODEL_PROFILE_SMALL_TEXT,
+                upgrade_tracks=["direct-answer"],
+                auto_upgrade_rank=0,
             ),
             "http-service-probe": BlueprintCapabilityContract(
                 blueprint_id="http-service-probe",
@@ -33,6 +35,8 @@ class BlueprintConstraintRegistryService:
                 supports_structured_output=True,
                 supports_side_effect_execution=True,
                 preferred_model_profile=MODEL_PROFILE_SMALL_TEXT,
+                upgrade_tracks=["service-execution"],
+                auto_upgrade_rank=1,
             ),
             "tool-execution": BlueprintCapabilityContract(
                 blueprint_id="tool-execution",
@@ -42,6 +46,8 @@ class BlueprintConstraintRegistryService:
                 supports_structured_output=True,
                 supports_side_effect_execution=True,
                 preferred_model_profile=MODEL_PROFILE_SMALL_TEXT,
+                upgrade_tracks=["tool-execution"],
+                auto_upgrade_rank=1,
             ),
             "knowledge-native-zh": BlueprintCapabilityContract(
                 blueprint_id="knowledge-native-zh",
@@ -56,6 +62,8 @@ class BlueprintConstraintRegistryService:
                 supports_grounding=True,
                 supports_structured_output=True,
                 preferred_model_profile=MODEL_PROFILE_SMALL_TEXT,
+                upgrade_tracks=["grounded-answer"],
+                auto_upgrade_rank=1,
                 fallback_blueprint_ids=["knowledge-api-zh", "advanced-node-suite-zh"],
             ),
             "knowledge-api-zh": BlueprintCapabilityContract(
@@ -73,6 +81,8 @@ class BlueprintConstraintRegistryService:
                 supports_grounding=True,
                 supports_structured_output=True,
                 preferred_model_profile=MODEL_PROFILE_BALANCED_TEXT,
+                upgrade_tracks=["grounded-answer"],
+                auto_upgrade_rank=2,
                 fallback_blueprint_ids=["advanced-node-suite-zh", "complex-capability-zh"],
             ),
             "complex-capability-zh": BlueprintCapabilityContract(
@@ -93,7 +103,8 @@ class BlueprintConstraintRegistryService:
                 supports_structured_output=True,
                 supports_side_effect_execution=True,
                 preferred_model_profile=MODEL_PROFILE_BALANCED_TEXT,
-                fallback_blueprint_ids=["advanced-node-suite-zh", "knowledge-api-zh"],
+                upgrade_tracks=["grounded-answer", "execution-orchestration"],
+                auto_upgrade_rank=4,
             ),
             "advanced-node-suite-zh": BlueprintCapabilityContract(
                 blueprint_id="advanced-node-suite-zh",
@@ -111,7 +122,9 @@ class BlueprintConstraintRegistryService:
                 supports_verification=True,
                 supports_structured_output=True,
                 preferred_model_profile=MODEL_PROFILE_DEFAULT,
-                fallback_blueprint_ids=["knowledge-api-zh", "complex-capability-zh"],
+                upgrade_tracks=["grounded-answer", "iterative-analysis"],
+                auto_upgrade_rank=3,
+                fallback_blueprint_ids=["complex-capability-zh"],
             ),
             "long-text-analysis-zh": BlueprintCapabilityContract(
                 blueprint_id="long-text-analysis-zh",
@@ -128,7 +141,9 @@ class BlueprintConstraintRegistryService:
                 supports_verification=True,
                 supports_structured_output=True,
                 preferred_model_profile=MODEL_PROFILE_BALANCED_TEXT,
-                fallback_blueprint_ids=["advanced-node-suite-zh", "knowledge-api-zh"],
+                upgrade_tracks=["iterative-analysis"],
+                auto_upgrade_rank=2,
+                fallback_blueprint_ids=["advanced-node-suite-zh"],
             ),
         }
 

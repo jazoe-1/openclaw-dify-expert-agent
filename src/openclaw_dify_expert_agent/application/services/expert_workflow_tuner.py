@@ -35,6 +35,8 @@ from openclaw_dify_expert_agent.domain.workflow_spec import WorkflowSpecResult
 
 
 class ExpertWorkflowTunerService:
+    MAX_BLUEPRINT_UPGRADES_PER_EXECUTION = 1
+
     def __init__(
         self,
         *,
@@ -63,6 +65,7 @@ class ExpertWorkflowTunerService:
             blueprint=blueprint,
             evaluation=evaluation,
             used=used,
+            prior_attempts=prior_attempts,
             route=route,
             available_blueprints=available_blueprints or [blueprint],
         )
@@ -118,6 +121,7 @@ class ExpertWorkflowTunerService:
         blueprint: CapabilityBlueprint,
         evaluation: ExpertQualityEvaluation,
         used: set[str],
+        prior_attempts: list[WorkflowTuningAttempt],
         route: TaskRouteDecision | None,
         available_blueprints: list[CapabilityBlueprint],
     ) -> WorkflowTuningPlan | None:
@@ -209,6 +213,7 @@ class ExpertWorkflowTunerService:
             blueprint=blueprint,
             evaluation=evaluation,
             available_blueprints=available_blueprints,
+            prior_attempts=prior_attempts,
             used=used,
         )
         if plan is not None:
@@ -496,9 +501,12 @@ class ExpertWorkflowTunerService:
         blueprint: CapabilityBlueprint,
         evaluation: ExpertQualityEvaluation,
         available_blueprints: list[CapabilityBlueprint],
+        prior_attempts: list[WorkflowTuningAttempt],
         used: set[str],
     ) -> WorkflowTuningPlan | None:
         if route is None or not available_blueprints:
+            return None
+        if self._blueprint_upgrade_attempt_count(prior_attempts) >= self.MAX_BLUEPRINT_UPGRADES_PER_EXECUTION:
             return None
 
         signal_map = {item.name: item for item in evaluation.signals}
@@ -559,6 +567,10 @@ class ExpertWorkflowTunerService:
             confidence=0.58,
         )
 
+    @staticmethod
+    def _blueprint_upgrade_attempt_count(prior_attempts: list[WorkflowTuningAttempt]) -> int:
+        return sum(1 for item in prior_attempts if item.target_blueprint_id)
+
     def _candidate_blueprints(
         self,
         *,
@@ -568,11 +580,11 @@ class ExpertWorkflowTunerService:
         available_blueprints: list[CapabilityBlueprint],
     ) -> list[CapabilityBlueprint]:
         profile = route.feasibility_profile
-        feasible = [
-            item
-            for item in available_blueprints
-            if profile is None or self._guard.is_blueprint_upgrade_feasible(blueprint=item, profile=profile)
-        ]
+        feasible = self._guard.allowed_blueprint_upgrades(
+            current_blueprint=current_blueprint,
+            available_blueprints=available_blueprints,
+            profile=profile,
+        )
         if self._requires_explicit_iteration_nodes(request):
             explicit_candidates = [
                 item for item in feasible if self._supports_explicit_iteration_nodes(item)
@@ -580,22 +592,12 @@ class ExpertWorkflowTunerService:
             if explicit_candidates:
                 feasible = explicit_candidates
         ordered: list[CapabilityBlueprint] = []
-        contract = self._contracts.contract_for(current_blueprint.blueprint_id)
 
         def append_candidate(candidate: CapabilityBlueprint) -> None:
             if candidate.blueprint_id not in {item.blueprint_id for item in ordered}:
                 ordered.append(candidate)
 
         append_candidate(current_blueprint)
-        for blueprint_id in contract.fallback_blueprint_ids:
-            candidate = next((item for item in feasible if item.blueprint_id == blueprint_id), None)
-            if candidate is not None:
-                append_candidate(candidate)
-        if profile is not None:
-            for strategy in profile.recommended_build_strategies:
-                for candidate in feasible:
-                    if candidate.build_strategy == strategy:
-                        append_candidate(candidate)
         for candidate in feasible:
             append_candidate(candidate)
         return ordered
@@ -644,14 +646,16 @@ class ExpertWorkflowTunerService:
             return None
 
         used = {item.strategy for item in prior_attempts}
+        blueprint_upgrade_count = self._blueprint_upgrade_attempt_count(prior_attempts)
         target_blueprint = current_blueprint
         target_blueprint_id: str | None = None
         if plan.target_blueprint_id:
             candidate = next((item for item in available_blueprints if item.blueprint_id == plan.target_blueprint_id), None)
             if candidate is not None and candidate.blueprint_id != current_blueprint.blueprint_id:
-                if (route is None or route.feasibility_profile is None) or self._guard.is_blueprint_upgrade_feasible(
-                    blueprint=candidate,
-                    profile=route.feasibility_profile,
+                if blueprint_upgrade_count < self.MAX_BLUEPRINT_UPGRADES_PER_EXECUTION and self._guard.is_blueprint_upgrade_allowed(
+                    current_blueprint=current_blueprint,
+                    candidate_blueprint=candidate,
+                    profile=None if route is None else route.feasibility_profile,
                 ):
                     if not self._missing_required_inputs(candidate, request):
                         target_blueprint = candidate

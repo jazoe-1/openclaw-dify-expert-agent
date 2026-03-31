@@ -164,6 +164,70 @@ def test_strategy_guard_blocks_overbuilt_advanced_suite_on_first_route_but_allow
     assert guard.is_blueprint_upgrade_feasible(blueprint=blueprint, profile=profile) is True
 
 
+def test_strategy_guard_allows_only_declared_one_hop_upgrade_paths() -> None:
+    guard = StrategyGuardService()
+    current = _blueprint(
+        "knowledge-api-zh",
+        build_strategy="knowledge-api",
+        required_inputs=["knowledge_source"],
+        required_capabilities=["knowledge-base", "http-service"],
+    )
+    allowed = _blueprint(
+        "advanced-node-suite-zh",
+        build_strategy="advanced-suite",
+        required_inputs=["knowledge_source"],
+        required_capabilities=["knowledge-base", "iteration", "loop"],
+    )
+    unrelated = _blueprint(
+        "long-text-analysis-zh",
+        build_strategy="long-text-analysis",
+        required_inputs=["document_source"],
+        required_capabilities=["iteration", "llm"],
+    )
+    profile = TaskFeasibilityProfile(
+        requires_grounding=True,
+        requires_verification=True,
+        requires_iteration=True,
+    )
+
+    assert guard.is_blueprint_upgrade_allowed(
+        current_blueprint=current,
+        candidate_blueprint=allowed,
+        profile=profile,
+    ) is True
+    assert guard.is_blueprint_upgrade_allowed(
+        current_blueprint=current,
+        candidate_blueprint=unrelated,
+        profile=profile,
+    ) is False
+
+
+def test_strategy_guard_rejects_downgrade_even_when_candidate_is_feasible() -> None:
+    guard = StrategyGuardService()
+    current = _blueprint(
+        "advanced-node-suite-zh",
+        build_strategy="advanced-suite",
+        required_inputs=["knowledge_source"],
+        required_capabilities=["knowledge-base", "iteration", "loop"],
+    )
+    downgrade = _blueprint(
+        "knowledge-api-zh",
+        build_strategy="knowledge-api",
+        required_inputs=["knowledge_source"],
+        required_capabilities=["knowledge-base", "http-service"],
+    )
+    profile = TaskFeasibilityProfile(
+        requires_grounding=True,
+        requires_verification=True,
+    )
+
+    assert guard.is_blueprint_upgrade_allowed(
+        current_blueprint=current,
+        candidate_blueprint=downgrade,
+        profile=profile,
+    ) is False
+
+
 def test_strategy_guard_aligns_plan_build_strategy_with_preferred_blueprint() -> None:
     guard = StrategyGuardService()
     blueprint = _blueprint(

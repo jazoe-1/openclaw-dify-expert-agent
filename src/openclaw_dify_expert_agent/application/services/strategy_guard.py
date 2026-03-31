@@ -122,6 +122,58 @@ class StrategyGuardService:
             allow_overbuild_escalation=True,
         )
 
+    def is_blueprint_upgrade_allowed(
+        self,
+        *,
+        current_blueprint: CapabilityBlueprint,
+        candidate_blueprint: CapabilityBlueprint,
+        profile: TaskFeasibilityProfile | None,
+    ) -> bool:
+        if candidate_blueprint.blueprint_id == current_blueprint.blueprint_id:
+            return False
+
+        current_contract = self._contract_for_blueprint(current_blueprint)
+        candidate_contract = self._contract_for_blueprint(candidate_blueprint)
+        if candidate_blueprint.blueprint_id not in current_contract.fallback_blueprint_ids:
+            return False
+        if candidate_contract.auto_upgrade_rank <= current_contract.auto_upgrade_rank:
+            return False
+
+        current_tracks = set(current_contract.upgrade_tracks)
+        candidate_tracks = set(candidate_contract.upgrade_tracks)
+        if current_tracks and candidate_tracks and current_tracks.isdisjoint(candidate_tracks):
+            return False
+
+        if profile is None:
+            return True
+        return self.is_blueprint_upgrade_feasible(
+            blueprint=candidate_blueprint,
+            profile=profile,
+        )
+
+    def allowed_blueprint_upgrades(
+        self,
+        *,
+        current_blueprint: CapabilityBlueprint,
+        available_blueprints: list[CapabilityBlueprint],
+        profile: TaskFeasibilityProfile | None,
+    ) -> list[CapabilityBlueprint]:
+        current_contract = self._contract_for_blueprint(current_blueprint)
+        allowed: list[CapabilityBlueprint] = []
+        seen_ids: set[str] = set()
+        for blueprint_id in current_contract.fallback_blueprint_ids:
+            candidate = next((item for item in available_blueprints if item.blueprint_id == blueprint_id), None)
+            if candidate is None or candidate.blueprint_id in seen_ids:
+                continue
+            if self.is_blueprint_upgrade_allowed(
+                current_blueprint=current_blueprint,
+                candidate_blueprint=candidate,
+                profile=profile,
+            ):
+                allowed.append(candidate)
+                seen_ids.add(candidate.blueprint_id)
+        return allowed
+
     def _is_blueprint_feasible(
         self,
         *,
