@@ -27,6 +27,7 @@ class WorkflowSpec:
     fallback_to_published_on_failure: bool = False
     published_validation_user: str = DEFAULT_PUBLISHED_VALIDATION_USER_ID
     published_certification_required: bool = False
+    target_app_id: str | None = None
 
     def __post_init__(self) -> None:
         self.app_name = self.app_name.strip()
@@ -35,6 +36,7 @@ class WorkflowSpec:
         self.description = self.description.strip()
         self.marked_name = self.marked_name.strip() or "v1"
         self.marked_comment = self.marked_comment.strip() or "created by ocde workflow spec service"
+        self.target_app_id = None if self.target_app_id is None else self.target_app_id.strip() or None
         self.published_validation_user = normalize_workflow_user_id(
             self.published_validation_user,
             purpose="published-validation",
@@ -108,6 +110,7 @@ class WorkflowSpec:
             DEFAULT_PUBLISHED_VALIDATION_USER_ID,
         )
         published_certification_required = payload.get("published_certification_required", False)
+        target_app_id = payload.get("target_app_id")
 
         if not isinstance(description, str):
             raise ValueError("spec.description must be a string.")
@@ -123,6 +126,8 @@ class WorkflowSpec:
             raise ValueError("spec.published_validation_user must be a string.")
         if not isinstance(published_certification_required, bool):
             raise ValueError("spec.published_certification_required must be a boolean.")
+        if target_app_id is not None and not isinstance(target_app_id, str):
+            raise ValueError("spec.target_app_id must be a string.")
 
         return cls(
             app_name=app_name.strip(),
@@ -141,6 +146,7 @@ class WorkflowSpec:
             fallback_to_published_on_failure=fallback_to_published_on_failure,
             published_validation_user=published_validation_user,
             published_certification_required=published_certification_required,
+            target_app_id=target_app_id,
         )
 
 

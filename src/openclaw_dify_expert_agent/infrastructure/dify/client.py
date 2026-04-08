@@ -203,6 +203,50 @@ class DifyClient:
             items,
         )
 
+    def get_app_summary(self, app_id: str) -> tuple[ProbeResult, dict[str, Any] | None]:
+        normalized_app_id = str(app_id).strip()
+        if not normalized_app_id:
+            return (
+                ProbeResult(
+                    name="dify.app_summary",
+                    status=ProbeStatus.ERROR,
+                    detail="App id is required.",
+                ),
+                None,
+            )
+
+        probe, items = self.list_all_apps(limit=100, max_pages=20)
+        if probe.status == ProbeStatus.ERROR:
+            return (
+                ProbeResult(
+                    name="dify.app_summary",
+                    status=ProbeStatus.ERROR,
+                    detail=probe.detail,
+                    metadata=probe.metadata,
+                ),
+                None,
+            )
+
+        for item in items:
+            if str(item.get("id") or "").strip() == normalized_app_id:
+                return (
+                    ProbeResult(
+                        name="dify.app_summary",
+                        status=ProbeStatus.OK,
+                        detail=f"Fetched app summary for {normalized_app_id}",
+                    ),
+                    item,
+                )
+
+        return (
+            ProbeResult(
+                name="dify.app_summary",
+                status=ProbeStatus.WARN,
+                detail=f"App {normalized_app_id} was not found in the accessible Dify app list.",
+            ),
+            None,
+        )
+
     def list_datasets(self) -> tuple[ProbeResult, list[dict[str, Any]]]:
         last_error = "No dataset endpoint succeeded."
         for endpoint in (

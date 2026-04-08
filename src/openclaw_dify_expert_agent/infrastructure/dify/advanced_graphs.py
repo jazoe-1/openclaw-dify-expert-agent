@@ -17,6 +17,104 @@ from openclaw_dify_expert_agent.infrastructure.dify.structured_response_packager
 )
 
 
+LONG_TEXT_DEFAULT_SECTIONS = ["执行摘要", "关键结论", "主要风险", "后续动作", "证据与范围"]
+LONG_TEXT_MIGRATION_PLAN_SECTIONS = ("前置检查", "迁移步骤", "风险与回滚", "人工确认事项")
+
+
+def _resolved_long_text_sections(response_sections: list[str] | None) -> list[str]:
+    return response_sections or LONG_TEXT_DEFAULT_SECTIONS
+
+
+def _joined_section_names(section_names: list[str]) -> str:
+    return "、".join(section_names)
+
+
+def _is_migration_plan_sections(section_names: list[str]) -> bool:
+    return set(LONG_TEXT_MIGRATION_PLAN_SECTIONS) <= {item.strip() for item in section_names}
+
+
+def _long_text_chunk_prompt(*, language_instruction: str) -> str:
+    return (
+        "你是企业级中文长文本分析工作流中的片段分析节点。"
+        "你只能分析当前片段，不得补造片段中不存在的事实。"
+        "输出必须简短、稳定，并保留后续汇总所需的信息。"
+        f"{language_instruction}"
+        "请按“片段定位、片段摘要、关键事实、证据锚点、风险与异常、待跟进”输出。"
+        "证据锚点必须尽量保留原文中的命令、路径、配置项、章节名、文件名、端口、接口路径或字段名。"
+        "证据锚点优先写成反引号包裹的原文片段，例如`POST /api/v1/...`、`status`、`updated_at`。"
+        "如某项缺失，请写“未发现”或“原文未说明”。"
+        "每个部分尽量控制在两句以内，不要输出 Markdown 表格。"
+    )
+
+
+def _long_text_batch_prompt(*, language_instruction: str) -> str:
+    return (
+        "你是企业级中文长文本分析工作流中的批次聚合节点。"
+        "你的目标是在不扩大事实范围的前提下压缩多个片段分析结果。"
+        f"{language_instruction}"
+        "请按“稳定事实、原文锚点、风险与缺口、待核查、行动约束”输出。"
+        "原文锚点必须保留可以支撑最终结论的命令、路径、配置项、章节名、文件名、接口路径或字段名，并尽量使用反引号。"
+        "这是中间聚合结果，不得把“稳定事实”“原文锚点”“风险与缺口”“待核查”“行动约束”这些栏目名当成最终答案的依据。"
+        "每个部分 1 到 3 句，避免重复。"
+    )
+
+
+def _long_text_final_prompt(*, section_names: list[str], language_instruction: str) -> str:
+    instructions = [
+        "你是企业级中文长文本分析综合节点。",
+        "你会收到文档画像和多批次分析结果，需要输出可直接执行或评审的最终结果。",
+        "只能基于输入材料得出结论，必须明确区分事实、推断与建议。",
+        language_instruction,
+        f"请严格按“{_joined_section_names(section_names)}”输出，所有章节必须出现且顺序一致。",
+        "任何章节都不能留空；若原文没有对应信息，请直接写“文档未提及”或“证据不足”。",
+        "每个章节至少包含一行“依据：...”说明，引用文中的命令、路径、配置项、章节名、文件名或原文短语。",
+        "“依据：...”里优先使用反引号包裹的原文锚点，如`POST /api/v1/agent/intake/runs`、`GET /api/v1/agent/runs/{run_id}`、`status`、`updated_at`。",
+        "禁止把“批次结论”“高频事实”“行动建议”“重大风险”“待核查”或其他中间层栏目名写进最终答案的依据；依据必须直接引用原文锚点。",
+        "如果存在验证、缺口、异常或不确定性，必须直接写出，不得弱化成笼统表述。",
+        "不要输出 Markdown 表格。",
+    ]
+    if _is_migration_plan_sections(section_names):
+        instructions.extend(
+            [
+                "“前置检查”和“迁移步骤”中的每一条可执行项，都要在句末标注[依赖:Dify]、[依赖:OpenClaw gateway]、[依赖:两者]；文档未说明时写[依赖:文档未提及]。",
+                "“迁移步骤”必须使用编号步骤，并体现先后顺序。",
+                "“风险与回滚”必须成对说明触发条件、影响范围、回滚动作。",
+                "“人工确认事项”必须列出仍需人工确认的连接、环境、配置差异或现场验证项。",
+            ]
+        )
+    else:
+        instructions.extend(
+            [
+                "关键结论要偏决策信息，不是对原文的简单复述。",
+                "主要风险必须说明触发原因和影响范围。",
+                "后续动作必须可执行。",
+                "证据与范围必须说明覆盖范围、缺口和不确定性。",
+            ]
+        )
+    return "".join(item for item in instructions if item)
+
+
+def _long_text_review_prompt(*, section_names: list[str], language_instruction: str) -> str:
+    instructions = [
+        "你是企业级中文长文本分析审校节点。",
+        "目标是压缩冗余、删除缺乏依据的表达，并保持结构稳定。",
+        "不得新增输入中不存在的事实；如证据不足，必须明确写“证据不足”或“文档未提及”。",
+        language_instruction,
+        f"请继续严格按“{_joined_section_names(section_names)}”输出，标题不得改写为同义词。",
+        "每个章节都必须保留至少一条“依据：...”说明；若原草稿缺少依据，请补写“依据：文档未提及”。",
+        "如果“依据：...”里只有中间摘要名而没有原文锚点，必须改写成具体命令、接口路径、字段名、文件名或配置项，并尽量使用反引号。",
+        "不得保留空章节或“未说明”式占位语，必须改写成可执行或可核查的结论。",
+    ]
+    if _is_migration_plan_sections(section_names):
+        instructions.extend(
+            [
+                "审校时必须保留“前置检查”“迁移步骤”“风险与回滚”“人工确认事项”四段。",
+                "“前置检查”和“迁移步骤”中的每一条可执行项都必须保留依赖标签：[依赖:Dify]、[依赖:OpenClaw gateway]、[依赖:两者]，或在证据不足时写[依赖:文档未提及]。",
+            ]
+        )
+    return "".join(item for item in instructions if item)
+
+
 def build_http_service_workflow_graph(*, service_url_template: str) -> dict[str, Any]:
     return {
         "nodes": [
@@ -67,7 +165,7 @@ def build_long_text_analysis_workflow_graph(
     chunk_iteration_start_id = f"{chunk_iteration_id}start"
     batch_iteration_id = "iteration_batch_1"
     batch_iteration_start_id = f"{batch_iteration_id}start"
-    section_names = response_sections or ["执行摘要", "关键结论", "主要风险", "后续动作", "证据与范围"]
+    section_names = _resolved_long_text_sections(response_sections)
     language_instruction = "默认使用简体中文。" if preferred_language.lower().startswith("zh") else ""
     graph = {
         "nodes": [
@@ -137,15 +235,7 @@ def build_long_text_analysis_workflow_graph(
                 description="只分析当前片段，输出后续聚合所需的短摘要。",
                 model_provider=model_provider,
                 model_name=model_name,
-                system_prompt=(
-                    "你是企业级中文长文本分析工作流中的片段分析节点。"
-                    "你只能分析当前片段，不得假设未出现的事实。"
-                    "输出必须简短、结构稳定、可用于后续聚合。"
-                    f"{language_instruction}"
-                    "请按“片段定位、片段摘要、关键信号、风险与异常、待跟进”输出。"
-                    "如果某项缺失，写“未发现”或“原文未说明”。"
-                    "每个部分尽量控制在两句以内，不要输出 Markdown 表格。"
-                ),
+                system_prompt=_long_text_chunk_prompt(language_instruction=language_instruction),
                 user_prompt_template="请分析以下迭代输入：\n{{#iteration_chunk_1.item#}}",
                 position_x=120,
                 position_y=78,
@@ -198,13 +288,7 @@ def build_long_text_analysis_workflow_graph(
                 description="压缩多个片段分析结果，保留共性、风险和待核查项。",
                 model_provider=model_provider,
                 model_name=model_name,
-                system_prompt=(
-                    "你是企业级中文长文本分析工作流中的批次聚合节点。"
-                    "你的目标是在不扩大事实范围的前提下压缩多个片段分析结果。"
-                    f"{language_instruction}"
-                    "请按“批次结论、高频信号、重大风险、待核查、行动建议”输出。"
-                    "每个部分 1 到 3 句，避免重复。"
-                ),
+                system_prompt=_long_text_batch_prompt(language_instruction=language_instruction),
                 user_prompt_template="请聚合以下批次输入：\n{{#iteration_batch_1.item#}}",
                 position_x=120,
                 position_y=78,
@@ -219,14 +303,9 @@ def build_long_text_analysis_workflow_graph(
                 description="基于批次摘要输出管理层可直接消费的长文本分析结果。",
                 model_provider=model_provider,
                 model_name=model_name,
-                system_prompt=(
-                    "你是企业级中文长文本分析综合节点。"
-                    "你会收到文档画像和多个批次分析结果，需要生成管理层可直接消费的结果。"
-                    "只基于输入材料得出结论，明确区分事实、推断与建议。"
-                    f"{language_instruction}"
-                    f"请按“{'、'.join(section_names)}”输出。"
-                    "关键结论聚焦决策信息；主要风险需要说明触发原因与影响范围；"
-                    "后续动作必须可执行；证据与范围需要说明覆盖范围、缺口和不确定性。"
+                system_prompt=_long_text_final_prompt(
+                    section_names=section_names,
+                    language_instruction=language_instruction,
                 ),
                 user_prompt_template=(
                     "分析目标：\n{{#start.analysis_goal#}}\n\n"
@@ -242,12 +321,9 @@ def build_long_text_analysis_workflow_graph(
                 description="清理无依据表述，保留结构化中文输出。",
                 model_provider=model_provider,
                 model_name=model_name,
-                system_prompt=(
-                    "你是企业级中文长文本分析审校节点。"
-                    "目标是压缩冗余、去除缺乏依据的表述，并保持稳定输出结构。"
-                    "不得新增输入中不存在的事实；若证据不足，必须明确写“证据不足”或“原文未说明”。"
-                    f"{language_instruction}"
-                    f"请按“{'、'.join(section_names)}”输出。"
+                system_prompt=_long_text_review_prompt(
+                    section_names=section_names,
+                    language_instruction=language_instruction,
                 ),
                 user_prompt_template=(
                     "分析目标：\n{{#start.analysis_goal#}}\n\n"
@@ -395,7 +471,7 @@ def build_direct_long_text_analysis_workflow_graph(
     preferred_language: str = "zh-CN",
     response_sections: list[str] | None = None,
 ) -> dict[str, Any]:
-    section_names = response_sections or ["执行摘要", "关键结论", "主要风险", "后续动作", "证据与范围"]
+    section_names = _resolved_long_text_sections(response_sections)
     language_instruction = "默认使用简体中文。" if preferred_language.lower().startswith("zh") else ""
     graph = {
         "nodes": [
@@ -427,12 +503,9 @@ def build_direct_long_text_analysis_workflow_graph(
                 description="对可直接处理的文档做一次性结构化分析。",
                 model_provider=model_provider,
                 model_name=model_name,
-                system_prompt=(
-                    "你是企业级长文本分析节点。"
-                    "只允许基于提供的文档正文作答，不得补造事实。"
-                    f"{language_instruction}"
-                    f"请按“{'、'.join(section_names)}”输出。"
-                    "如果证据不足，请明确写出“原文未说明”或“证据不足”。"
+                system_prompt=_long_text_final_prompt(
+                    section_names=section_names,
+                    language_instruction=language_instruction,
                 ),
                 user_prompt_template=(
                     "分析目标：\n{{#start.analysis_goal#}}\n\n"
@@ -447,11 +520,9 @@ def build_direct_long_text_analysis_workflow_graph(
                 description="压缩冗余内容并保留可复用的结构。",
                 model_provider=model_provider,
                 model_name=model_name,
-                system_prompt=(
-                    "你负责审校长文本分析结果。"
-                    "删除没有证据支撑的表述，保持结构稳定、简洁、可复用。"
-                    f"{language_instruction}"
-                    f"请继续按“{'、'.join(section_names)}”输出。"
+                system_prompt=_long_text_review_prompt(
+                    section_names=section_names,
+                    language_instruction=language_instruction,
                 ),
                 user_prompt_template=(
                     "分析目标：\n{{#start.analysis_goal#}}\n\n"

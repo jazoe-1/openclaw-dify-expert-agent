@@ -26,6 +26,7 @@ class MinimalWorkflowRequest:
     publish: bool = False
     task_profile: TaskFeasibilityProfile | None = None
     build_strategy: str = "minimal"
+    target_app_id: str | None = None
 
 
 @dataclass(slots=True)

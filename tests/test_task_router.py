@@ -15,6 +15,7 @@ from openclaw_dify_expert_agent.domain.models import ProbeResult, ProbeStatus
 from openclaw_dify_expert_agent.domain.runtime_inputs import (
     RUNTIME_FILE_MODE_DATASET_BOUND,
     RUNTIME_FILE_MODE_NORMALIZE_TO_TEXT,
+    RuntimeFileReference,
     WorkflowInputContract,
 )
 
@@ -149,6 +150,24 @@ class FakeDocumentContractAnalyzer:
                 pure_llm_path_allowed=True,
                 small_model_direct_answer_allowed=True,
                 confidence=0.93,
+            ),
+        )
+
+
+class FakeDocumentRetrievalContractAnalyzer:
+    def infer(self, **_: object):
+        return (
+            ProbeResult(name="openclaw.task_contract", status=ProbeStatus.OK, detail="ok"),
+            TaskContractInference(
+                summary="The task is document-grounded, but the planner incorrectly insists on retrieval.",
+                objective_type="grounded_analysis",
+                risk_level="medium",
+                requires_retrieval=True,
+                requires_grounding=True,
+                requires_structured_output=True,
+                pure_llm_path_allowed=False,
+                small_model_direct_answer_allowed=False,
+                confidence=0.95,
             ),
         )
 
@@ -303,6 +322,66 @@ def test_router_does_not_reuse_dataset_bound_artifact_for_new_uploaded_document(
     assert route.blueprint_id == "long-text-analysis-zh"
 
 
+def test_router_prefers_document_grounded_plan_for_attached_migration_plan_documents() -> None:
+    router = TaskRouterService(planner=FakeComplexPlanner())
+    route = router.route(
+        request=ExpertTaskRequest(
+            task=(
+                "请基于附带文档为实施工程师生成迁移到另一台电脑的上线执行方案，"
+                "按前置检查、迁移步骤、风险与回滚、人工确认事项输出。"
+            ),
+            app_name="test",
+            validation_query=(
+                "请只基于 README.zh-CN.md 和 MIGRATION.md 输出迁移方案，"
+                "并在步骤后标注 Dify、OpenClaw gateway 或两者。"
+            ),
+            document_text=(
+                "README.zh-CN.md 说明了 ocde health --json、ocde run-expert-task 和 OpenClaw gateway 的接入方式。"
+                "docs/MIGRATION.md 说明了 Docker Desktop、Dify 容器、BASE_URL、CONSOLE_API_URL、"
+                "OpenClaw gateway 端口 18789 以及迁移时需要核对的服务连接。"
+            ),
+            runtime_files=[
+                RuntimeFileReference(path="README.zh-CN.md"),
+                RuntimeFileReference(path="docs/MIGRATION.md"),
+            ],
+        ),
+        blueprints=[
+            _blueprint(
+                "document-grounded-plan-zh",
+                build_strategy="document-grounded-plan",
+                route_keywords=["handover", "runbook", "migration plan"],
+                required_inputs=["document_source"],
+                required_capabilities=["iteration", "llm"],
+            ),
+            _blueprint(
+                "long-text-analysis-zh",
+                build_strategy="long-text-analysis",
+                route_keywords=["长文本", "文档分析", "迁移方案"],
+                required_inputs=["document_source"],
+                required_capabilities=["iteration", "llm"],
+            ),
+            _blueprint(
+                "complex-capability-zh",
+                build_strategy="complex",
+                route_keywords=["知识库", "HTTP", "时间"],
+                required_inputs=["knowledge_source"],
+                required_capabilities=["knowledge-base", "http-service", "builtin-tool", "llm-review"],
+            ),
+        ],
+        workflow_artifacts=[],
+        exploration_memory=ExplorationMemory(
+            generated_at="now",
+            dify_base_url="http://localhost",
+            datasets=[],
+            block_types=["http-request", "llm"],
+        ),
+    )
+
+    assert route.action == TASK_ROUTE_BUILD_BLUEPRINT
+    assert route.blueprint_id == "document-grounded-plan-zh"
+    assert route.planning_source == "openclaw"
+
+
 def test_router_reuses_document_text_artifact_after_file_normalization() -> None:
     router = TaskRouterService()
     artifacts = [
@@ -333,6 +412,13 @@ def test_router_reuses_document_text_artifact_after_file_normalization() -> None
         ),
         blueprints=[
             _blueprint(
+                "document-grounded-plan-zh",
+                build_strategy="document-grounded-plan",
+                route_keywords=["handover", "integration plan", "runbook"],
+                required_inputs=["document_source"],
+                required_capabilities=["iteration", "llm"],
+            ),
+            _blueprint(
                 "long-text-analysis-zh",
                 build_strategy="long-text-analysis",
                 route_keywords=["长文本", "文档分析"],
@@ -347,6 +433,232 @@ def test_router_reuses_document_text_artifact_after_file_normalization() -> None
     assert route.action == TASK_ROUTE_REUSE_PUBLISHED
     assert route.blueprint_id == "long-text-analysis-zh"
     assert route.artifact_record_id == "long-text-artifact"
+
+
+def test_router_does_not_reuse_generic_long_text_artifact_for_explicit_migration_contract() -> None:
+    router = TaskRouterService(planner=FakeComplexPlanner())
+    artifacts = [
+        WorkflowArtifactRecord(
+            record_id="generic-long-text",
+            blueprint_id="long-text-analysis-zh",
+            scenario="long-text-analysis",
+            app_id="app-9",
+            app_name="Generic Long Text Workflow",
+            mode="workflow",
+            validation_query="请输出执行摘要、关键结论、主要风险、后续动作和证据与范围。",
+            capabilities=["iteration", "llm"],
+            route_keywords=["长文本", "文档分析"],
+            published=True,
+            planning_summary="通用长文本摘要工作流。",
+            strategy_hints=["management-summary"],
+            input_contract=WorkflowInputContract(
+                accepted_inputs=["document_text", "analysis_goal"],
+                runtime_file_mode=RUNTIME_FILE_MODE_NORMALIZE_TO_TEXT,
+                reusable_with_new_file_inputs=True,
+            ),
+        )
+    ]
+
+    route = router.route(
+        request=ExpertTaskRequest(
+            task=(
+                "请基于附带文档输出迁移到另一台电脑的上线执行方案，"
+                "按前置检查、迁移步骤、风险与回滚、人工确认事项四段展开。"
+            ),
+            app_name="test",
+            validation_query=(
+                "请只基于 README.zh-CN.md 和 docs/MIGRATION.md 输出迁移方案，"
+                "并在对应步骤后标注依赖：Dify、OpenClaw gateway 或两者。"
+            ),
+            document_text="README.zh-CN.md 和 docs/MIGRATION.md 介绍了迁移、服务连接和环境变量。",
+            runtime_files=[
+                RuntimeFileReference(path="README.zh-CN.md"),
+                RuntimeFileReference(path="docs/MIGRATION.md"),
+            ],
+        ),
+        blueprints=[
+            _blueprint(
+                "document-grounded-plan-zh",
+                build_strategy="document-grounded-plan",
+                route_keywords=["handover", "runbook", "migration plan"],
+                required_inputs=["document_source"],
+                required_capabilities=["iteration", "llm"],
+            ),
+            _blueprint(
+                "long-text-analysis-zh",
+                build_strategy="long-text-analysis",
+                route_keywords=["长文本", "文档分析", "迁移方案"],
+                required_inputs=["document_source"],
+                required_capabilities=["iteration", "llm"],
+            ),
+            _blueprint(
+                "complex-capability-zh",
+                build_strategy="complex",
+                route_keywords=["知识库", "HTTP", "时间"],
+                required_inputs=["knowledge_source"],
+                required_capabilities=["knowledge-base", "http-service", "builtin-tool", "llm-review"],
+            ),
+        ],
+        workflow_artifacts=artifacts,
+        exploration_memory=None,
+    )
+
+    assert route.action == TASK_ROUTE_BUILD_BLUEPRINT
+    assert route.blueprint_id == "document-grounded-plan-zh"
+
+
+def test_router_reuses_document_grounded_plan_artifact_for_handover_tasks() -> None:
+    router = TaskRouterService()
+    artifacts = [
+        WorkflowArtifactRecord(
+            record_id="document-plan-artifact",
+            blueprint_id="document-grounded-plan-zh",
+            scenario="document-grounded-plan",
+            app_id="app-10",
+            app_name="Document Grounded Plan",
+            mode="workflow",
+            validation_query="query",
+            capabilities=["iteration", "llm"],
+            route_keywords=["handover", "integration plan", "runbook"],
+            published=True,
+            input_contract=WorkflowInputContract(
+                accepted_inputs=["document_text", "analysis_goal"],
+                runtime_file_mode=RUNTIME_FILE_MODE_NORMALIZE_TO_TEXT,
+                reusable_with_new_file_inputs=True,
+            ),
+        )
+    ]
+
+    route = router.route(
+        request=ExpertTaskRequest(
+            task=(
+                "璇峰熀浜庨檮浠舵枃妗ｏ紝涓洪」鐩帴鎵嬩汉杈撳嚭涓€浠藉彲鐩存帴鎵ц鐨?Dify 闆嗘垚鏂规銆?"
+                "蹇呴』鎸夐」鐩竟鐣屼笌鑱岃矗銆佹渶灏忕姸鎬佸绾︺€丏ify 宸ヤ綔娴佽璁°€佽疆璇㈤€€鍑鸿鍒欍€佸悗绔敼閫犳竻鍗曘€侀闄╀笌杈圭晫杈撳嚭銆?"
+            ),
+            app_name="test",
+            document_text=(
+                "鏂囨。瀹氫箟浜?POST /api/v1/agent/intake/runs銆丟ET /api/v1/agent/runs/{run_id}銆?"
+                "status銆乻tage銆乽pdated_at銆乸rogress銆乪vent_cursor銆乶ext_poll_after_s銆乧ontinue_wait銆?"
+            ),
+            runtime_files=[RuntimeFileReference(path=r"F:\tmp\椤圭洰浜ゆ帴涓庢棩蹇楅┍鍔ㄨ疆璇㈡柟妗?md")],
+        ),
+        blueprints=[
+            _blueprint(
+                "document-grounded-plan-zh",
+                build_strategy="document-grounded-plan",
+                route_keywords=["handover", "integration plan", "runbook"],
+                required_inputs=["document_source"],
+                required_capabilities=["iteration", "llm"],
+            ),
+            _blueprint(
+                "long-text-analysis-zh",
+                build_strategy="long-text-analysis",
+                route_keywords=["long text", "document analysis"],
+                required_inputs=["document_source"],
+                required_capabilities=["iteration", "llm"],
+            ),
+        ],
+        workflow_artifacts=artifacts,
+        exploration_memory=None,
+    )
+
+    assert route.action == TASK_ROUTE_REUSE_PUBLISHED
+    assert route.blueprint_id == "document-grounded-plan-zh"
+    assert route.artifact_record_id == "document-plan-artifact"
+
+
+def test_router_prefers_document_grounded_plan_for_document_handover_integration_plan() -> None:
+    router = TaskRouterService()
+
+    route = router.route(
+        request=ExpertTaskRequest(
+            task=(
+                "请基于附件文档，为项目接手人输出一份可直接执行的 Dify 集成方案。"
+                "必须严格按 项目边界与职责、最小状态契约、Dify 工作流设计、轮询退出规则、"
+                "后端改造清单、风险与边界 六段输出；不得引入文档未提及的新接口。"
+            ),
+            app_name="test",
+            document_text=(
+                "文档说明了 intake/runs、runs/{run_id}、result、artifacts 接口，"
+                "以及 status、stage、updated_at、progress、event_cursor 的轮询判断方式。"
+            ),
+            runtime_files=[RuntimeFileReference(path=r"F:\tmp\项目交接与日志驱动轮询方案.md")],
+        ),
+        blueprints=[
+            _blueprint(
+                "document-grounded-plan-zh",
+                build_strategy="document-grounded-plan",
+                route_keywords=["handover", "integration plan", "runbook"],
+                required_inputs=["document_source"],
+                required_capabilities=["iteration", "llm"],
+            ),
+            _blueprint(
+                "long-text-analysis-zh",
+                build_strategy="long-text-analysis",
+                route_keywords=["长文本", "文档分析", "集成方案"],
+                required_inputs=["document_source"],
+                required_capabilities=["iteration", "llm"],
+            ),
+            _blueprint(
+                "http-service-probe",
+                build_strategy="http-service",
+                route_keywords=["http", "api", "接口", "服务"],
+                required_inputs=["service_url_template"],
+                required_capabilities=["http-service", "llm"],
+            ),
+        ],
+        workflow_artifacts=[],
+        exploration_memory=None,
+    )
+
+    assert route.action == TASK_ROUTE_BUILD_BLUEPRINT
+    assert route.blueprint_id == "document-grounded-plan-zh"
+
+
+def test_router_relaxes_retrieval_for_pure_document_source_handover_tasks() -> None:
+    router = TaskRouterService(
+        planner=FakePlanner(),
+        task_contract_analyzer=FakeDocumentRetrievalContractAnalyzer(),
+    )
+
+    route = router.route(
+        request=ExpertTaskRequest(
+            task=(
+                "请基于附件文档，为项目接手人输出一份可直接执行的 Dify 集成方案。"
+                "必须按项目边界与职责、最小状态契约、Dify 工作流设计、轮询退出规则、后端改造清单、风险与边界输出。"
+            ),
+            app_name="test",
+            document_text=(
+                "文档定义了 POST /api/v1/agent/intake/runs、GET /api/v1/agent/runs/{run_id}、"
+                "status、stage、updated_at、progress、event_cursor、next_poll_after_s、continue_wait、"
+                "terminal、terminal_reason 等接口与状态字段。"
+            ),
+            runtime_files=[RuntimeFileReference(path=r"F:\tmp\项目交接与日志驱动轮询方案.md")],
+        ),
+        blueprints=[
+            _blueprint(
+                "long-text-analysis-zh",
+                build_strategy="long-text-analysis",
+                route_keywords=["长文本", "文档分析", "集成方案"],
+                required_inputs=["document_source"],
+                required_capabilities=["iteration", "llm"],
+            ),
+            _blueprint(
+                "knowledge-api-zh",
+                build_strategy="knowledge-api",
+                route_keywords=["知识库", "检索"],
+                required_inputs=["knowledge_source"],
+                required_capabilities=["knowledge-base", "http-service"],
+            ),
+        ],
+        workflow_artifacts=[],
+        exploration_memory=None,
+    )
+
+    assert route.action == TASK_ROUTE_BUILD_BLUEPRINT
+    assert route.blueprint_id == "long-text-analysis-zh"
+    assert route.feasibility_profile is not None
+    assert route.feasibility_profile.requires_retrieval is False
 
 
 def test_router_reuses_dataset_bound_knowledge_artifact_for_new_uploaded_sample() -> None:

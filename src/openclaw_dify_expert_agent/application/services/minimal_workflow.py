@@ -32,13 +32,22 @@ class MinimalWorkflowService:
         if model_probe.status == ProbeStatus.ERROR or not models:
             raise RuntimeError(model_probe.detail)
 
-        create_probe, app = self._dify.create_app(
-            name=request.app_name,
-            mode="workflow",
-            description=request.description,
-        )
-        if create_probe.status == ProbeStatus.ERROR or app is None:
-            raise RuntimeError(create_probe.detail)
+        if request.target_app_id:
+            app_probe, app = self._dify.get_app_summary(request.target_app_id)
+            if app_probe.status == ProbeStatus.ERROR or app is None:
+                raise RuntimeError(app_probe.detail)
+            if str(app.get("mode") or "workflow").strip() != "workflow":
+                raise RuntimeError(
+                    f"Target app {request.target_app_id} is not a workflow app: {app.get('mode') or 'unknown'}"
+                )
+        else:
+            create_probe, app = self._dify.create_app(
+                name=request.app_name,
+                mode="workflow",
+                description=request.description,
+            )
+            if create_probe.status == ProbeStatus.ERROR or app is None:
+                raise RuntimeError(create_probe.detail)
 
         attempted_models: list[str] = []
         last_result: MinimalWorkflowResult | None = None

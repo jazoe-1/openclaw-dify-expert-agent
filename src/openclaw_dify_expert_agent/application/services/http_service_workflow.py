@@ -27,6 +27,7 @@ class HttpServiceWorkflowService:
         app_name: str,
         validation_query: str,
         service_url_template: str,
+        target_app_id: str | None = None,
         description: str = "",
         publish: bool = False,
         model_profile: str = MODEL_PROFILE_SMALL_TEXT,
@@ -67,6 +68,7 @@ class HttpServiceWorkflowService:
             description=description,
             publish=publish,
             marked_comment="created by ocde http service workflow service",
+            target_app_id=target_app_id,
         )
         return self._workflow_spec.build_and_validate(spec)
 

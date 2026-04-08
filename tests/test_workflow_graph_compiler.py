@@ -54,6 +54,30 @@ def test_compiler_selects_chunked_mode_for_large_long_text() -> None:
     assert plan.long_text_execution_mode == "chunked_reduce"
 
 
+def test_compiler_selects_long_text_execution_mode_for_document_grounded_plan() -> None:
+    compiler = WorkflowGraphCompilerService()
+
+    plan = compiler.compile(
+        request=ExpertTaskRequest(task="Generate a document-grounded handover plan.", app_name="document-plan"),
+        blueprint=CapabilityBlueprint(
+            blueprint_id="document-grounded-plan-zh",
+            title="document-plan",
+            summary="document-plan",
+            scenario="document-grounded-plan",
+            build_strategy="document-grounded-plan",
+        ),
+        route=TaskRouteDecision(action="build_from_blueprint", reason="build"),
+        feasibility_profile=TaskFeasibilityProfile(
+            estimated_source_tokens=16000,
+            requires_chunking=True,
+            requires_iteration=True,
+            small_model_direct_answer_allowed=False,
+        ),
+    )
+
+    assert plan.long_text_execution_mode == "chunked_reduce"
+
+
 def test_compiler_expands_knowledge_queries_for_grounded_tasks() -> None:
     compiler = WorkflowGraphCompilerService()
 

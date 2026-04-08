@@ -25,6 +25,7 @@ class ToolWorkflowService:
         *,
         app_name: str,
         validation_query: str,
+        target_app_id: str | None = None,
         provider_id: str,
         provider_type: str,
         provider_name: str,
@@ -79,6 +80,7 @@ class ToolWorkflowService:
             description=description,
             publish=publish,
             marked_comment="created by ocde tool workflow service",
+            target_app_id=target_app_id,
         )
         return self._workflow_spec.build_and_validate(spec)
 

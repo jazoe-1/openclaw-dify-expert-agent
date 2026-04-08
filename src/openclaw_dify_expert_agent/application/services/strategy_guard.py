@@ -566,6 +566,17 @@ class StrategyGuardService:
                 supports_structured_output=True,
                 preferred_model_profile=MODEL_PROFILE_DEFAULT,
             )
+        if blueprint.build_strategy == "document-grounded-plan":
+            return replace(
+                contract,
+                supported_workload_scales=["tiny", "small", "medium", "large", "huge"],
+                max_direct_prompt_tokens=2800,
+                handles_large_inputs_via_iteration=True,
+                supports_grounding=True,
+                supports_verification=True,
+                supports_structured_output=True,
+                preferred_model_profile=MODEL_PROFILE_BALANCED_TEXT,
+            )
         if blueprint.build_strategy == "http-service":
             return replace(
                 contract,
@@ -606,6 +617,7 @@ class StrategyGuardService:
             "knowledge-api": "knowledge-api-zh",
             "complex": "complex-capability-zh",
             "advanced-suite": "advanced-node-suite-zh",
+            "document-grounded-plan": "document-grounded-plan-zh",
         }
         return mapping.get(build_strategy, build_strategy)
 

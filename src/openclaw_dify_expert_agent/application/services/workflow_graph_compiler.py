@@ -71,7 +71,7 @@ class WorkflowGraphCompilerService:
         blueprint: CapabilityBlueprint,
         profile: TaskFeasibilityProfile,
     ) -> tuple[str, list[str]]:
-        if blueprint.build_strategy != "long-text-analysis":
+        if blueprint.build_strategy not in {"long-text-analysis", "document-grounded-plan"}:
             return LONG_TEXT_EXECUTION_AUTO, []
 
         requested = (request.long_text_execution_mode or "").strip().lower()

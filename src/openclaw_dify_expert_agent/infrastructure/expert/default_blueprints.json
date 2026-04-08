@@ -105,6 +105,21 @@
     "prefer_small_model": true
   },
   {
+    "blueprint_id": "document-grounded-plan-zh",
+    "title": "中文文档落地方案工作流",
+    "summary": "适合基于上传文档输出交接方案、集成设计、运行手册、状态契约、迁移计划与实施清单。",
+    "scenario": "document-grounded-plan",
+    "build_strategy": "document-grounded-plan",
+    "route_keywords": ["交接", "集成方案", "运行手册", "runbook", "状态契约", "工作流设计", "轮询", "迁移方案", "integration plan", "handover"],
+    "required_inputs": ["document_source"],
+    "optional_inputs": ["analysis_goal"],
+    "required_capabilities": ["iteration", "llm"],
+    "node_types": ["start", "code", "iteration", "llm", "end"],
+    "default_validation_query": "请基于上传文档输出可执行的交接方案、关键约束、风险与验收清单。",
+    "publish_by_default": true,
+    "prefer_small_model": false
+  },
+  {
     "blueprint_id": "long-text-analysis-zh",
     "title": "中文长文本分析工作流",
     "summary": "适合对上传文档、长篇报告、合同或多页资料进行分块分析和中文归纳。",

@@ -381,6 +381,46 @@ class TaskRouteDecision:
 
 
 @dataclass(slots=True)
+class ExpertExecutionTrace:
+    execution_mode: str
+    initial_action: str
+    final_action: str
+    initial_blueprint_id: str | None = None
+    final_blueprint_id: str | None = None
+    blueprint_lineage: list[str] = field(default_factory=list)
+    upgrade_applied: bool = False
+    upgrade_step_count: int = 0
+    artifact_record_id: str | None = None
+    artifact_usage: str = "none"
+    requested_reference_app_id: str | None = None
+    reference_app_usage: str = "none"
+    requested_target_app_id: str | None = None
+    target_app_usage: str = "create_new_app"
+    upgrade_summary: str = ""
+    notes: list[str] = field(default_factory=list)
+
+    def to_mapping(self) -> dict[str, Any]:
+        return {
+            "execution_mode": self.execution_mode,
+            "initial_action": self.initial_action,
+            "final_action": self.final_action,
+            "initial_blueprint_id": self.initial_blueprint_id,
+            "final_blueprint_id": self.final_blueprint_id,
+            "blueprint_lineage": self.blueprint_lineage,
+            "upgrade_applied": self.upgrade_applied,
+            "upgrade_step_count": self.upgrade_step_count,
+            "artifact_record_id": self.artifact_record_id,
+            "artifact_usage": self.artifact_usage,
+            "requested_reference_app_id": self.requested_reference_app_id,
+            "reference_app_usage": self.reference_app_usage,
+            "requested_target_app_id": self.requested_target_app_id,
+            "target_app_usage": self.target_app_usage,
+            "upgrade_summary": self.upgrade_summary,
+            "notes": self.notes,
+        }
+
+
+@dataclass(slots=True)
 class ExpertTaskRequest:
     task: str
     app_name: str
@@ -404,6 +444,7 @@ class ExpertTaskRequest:
     prefer_reuse: bool = True
     force_refresh_memory: bool = False
     reference_app_id: str | None = None
+    target_app_id: str | None = None
     model_profile: str = MODEL_PROFILE_SMALL_TEXT
     preferred_language: str = "zh-CN"
     response_sections: list[str] = field(default_factory=list)
@@ -437,6 +478,7 @@ class ExpertTaskResult:
     exploration_memory: ExplorationMemory | None = None
     reused_artifact: WorkflowArtifactRecord | None = None
     registered_artifact: WorkflowArtifactRecord | None = None
+    execution_trace: ExpertExecutionTrace | None = None
     run_status: str | None = None
     run_outputs: dict[str, Any] = field(default_factory=dict)
     run_error: str | None = None

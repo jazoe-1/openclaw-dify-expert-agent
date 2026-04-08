@@ -32,6 +32,15 @@ class FakeOpenClawClient:
         )
 
 
+class CapturingOpenClawClient(FakeOpenClawClient):
+    def __init__(self) -> None:
+        self.last_message = ""
+
+    def run_agent_json(self, **kwargs: object) -> tuple[ProbeResult, dict[str, object]]:
+        self.last_message = str(kwargs.get("message") or "")
+        return super().run_agent_json(**kwargs)
+
+
 class FakeTimeoutOpenClawClient:
     def run_agent_json(self, **_: object) -> tuple[ProbeResult, dict[str, object] | None]:
         return (
@@ -248,6 +257,60 @@ def test_quality_evaluator_blends_openclaw_review_when_enabled() -> None:
     assert evaluation.openclaw_review.used is True
     assert evaluation.evaluation_source == "heuristic+openclaw"
     assert evaluation.score > 0.8
+
+
+def test_quality_evaluator_openclaw_prompt_contains_full_output_and_structured_contract() -> None:
+    client = CapturingOpenClawClient()
+    service = ExpertQualityEvaluatorService(client)
+    tail_marker = "人工确认事项：确认迁移后 gateway 仍可从 host.docker.internal:18789 访问。"
+    long_output = ("前置检查：已核对 README 与 MIGRATION 文档。依据：README.zh-CN.md。\n" * 40) + tail_marker
+
+    assert tail_marker not in long_output[:1200]
+
+    evaluation = service.evaluate(
+        request=ExpertTaskRequest(
+            task="请输出迁移到另一台电脑的执行方案，并保留人工确认事项。",
+            app_name="迁移方案工作流",
+            validation_query="请输出前置检查、迁移步骤、风险与回滚、人工确认事项。",
+            response_sections=["前置检查", "迁移步骤", "风险与回滚", "人工确认事项"],
+            enable_openclaw_evaluation=True,
+        ),
+        route=_route_with_profile(
+            objective_type="verification",
+            requires_structured_output=True,
+            pure_llm_path_allowed=False,
+        ),
+        blueprint=_complex_blueprint(),
+        workflow_result=WorkflowSpecResult(
+            app_id="app-1",
+            app_name="迁移方案工作流",
+            mode="workflow",
+            draft_hash="draft-1",
+            run_status="succeeded",
+            run_outputs={
+                "text": long_output,
+                "structured_output": {
+                    "前置检查": "核对 Dify 的 BASE_URL。[依赖:Dify]",
+                    "迁移步骤": "1. 更新 OpenClaw gateway 地址。[依赖:OpenClaw gateway]",
+                    "风险与回滚": "若目标机无法访问 Docker 网络则回滚到旧机器。[依赖:两者]",
+                    "人工确认事项": tail_marker,
+                    "_meta": {
+                        "section_names": ["前置检查", "迁移步骤", "风险与回滚", "人工确认事项"],
+                        "missing_sections": [],
+                        "raw_answer": long_output,
+                    },
+                },
+            },
+        ),
+    )
+
+    assert evaluation.openclaw_review is not None
+    assert '"outputs_text":' in client.last_message
+    assert tail_marker in client.last_message
+    assert '"structured_output_section_names": [' in client.last_message
+    assert '"structured_output_missing_sections": []' in client.last_message
+    assert '"raw_answer_omitted": true' in client.last_message
+    assert '"raw_answer":' not in client.last_message
 
 
 def test_quality_evaluator_marks_planner_like_openclaw_review_as_off_task() -> None:
@@ -546,6 +609,115 @@ def test_quality_evaluator_blocks_grounded_task_without_evidence() -> None:
     assert evaluation.failure_attribution.primary_category == "missing_grounding_evidence"
     assert "grounding_evidence" in evaluation.failure_attribution.blocker_signals
     assert "strengthen_grounding_evidence" in evaluation.failure_attribution.tuning_focus
+
+
+def test_quality_evaluator_accepts_document_anchor_evidence_for_structured_migration_output() -> None:
+    service = ExpertQualityEvaluatorService()
+
+    evaluation = service.evaluate(
+        request=ExpertTaskRequest(
+            task="请基于迁移文档输出迁移方案，并保留可追溯的文档锚点。",
+            app_name="long-text",
+            validation_query="请输出前置检查、迁移步骤、风险与回滚、人工确认事项。",
+            response_sections=["前置检查", "迁移步骤", "风险与回滚", "人工确认事项"],
+            enable_openclaw_evaluation=False,
+        ),
+        route=_route_with_profile(
+            objective_type="verification",
+            requires_grounding=True,
+            requires_verification=True,
+            pure_llm_path_allowed=False,
+        ),
+        blueprint=_complex_blueprint(),
+        workflow_result=WorkflowSpecResult(
+            app_id="app-1",
+            app_name="long-text",
+            mode="workflow",
+            draft_hash="draft-1",
+            run_status="succeeded",
+            run_outputs={
+                "text": (
+                    "**前置检查**\n"
+                    "1. 校验`DIFY_WORKFLOW_SERVICE_API_BASE_URL`与`OPENCLAW_REPO_PATH`配置。[依赖:两者]\n\n"
+                    "**迁移步骤**\n"
+                    "1. 执行`ocde health`确认服务健康；随后执行`ocde audit-migration-readiness`检查依赖漂移。[依赖:两者]\n\n"
+                    "**风险与回滚**\n"
+                    "1. 若迁移后配置不兼容，则恢复旧机器上的`.env`与快照目录。[依赖:两者]\n\n"
+                    "**人工确认事项**\n"
+                    "1. 人工核对`docs/MIGRATION.md`中的环境差异与回滚窗口。[依赖:文档未提及]"
+                ),
+                "structured_output": {
+                    "前置检查": "校验`DIFY_WORKFLOW_SERVICE_API_BASE_URL`与`OPENCLAW_REPO_PATH`配置。[依赖:两者]",
+                    "迁移步骤": "执行`ocde health`与`ocde audit-migration-readiness`。[依赖:两者]",
+                    "风险与回滚": "恢复旧机器上的`.env`与快照目录。[依赖:两者]",
+                    "人工确认事项": "人工核对`docs/MIGRATION.md`中的环境差异。[依赖:文档未提及]",
+                },
+            },
+        ),
+    )
+
+    signal_map = {item.name: item for item in evaluation.signals}
+    assert signal_map["grounding_evidence"].passed is True
+    assert "`ocde health`" in signal_map["grounding_evidence"].metadata["matched_document_anchors"]
+    assert "`DIFY_WORKFLOW_SERVICE_API_BASE_URL`" in signal_map["grounding_evidence"].metadata["matched_document_anchors"]
+
+
+def test_quality_evaluator_accepts_http_contract_and_state_field_anchors_for_handover_output() -> None:
+    service = ExpertQualityEvaluatorService()
+
+    evaluation = service.evaluate(
+        request=ExpertTaskRequest(
+            task="请基于交接文档输出 Dify 集成方案，并保留接口与状态字段锚点。",
+            app_name="handover",
+            validation_query="请输出项目边界与职责、最小状态契约、Dify 工作流设计、轮询退出规则、后端改造清单、风险与边界。",
+            response_sections=["项目边界与职责", "最小状态契约", "Dify 工作流设计", "轮询退出规则", "后端改造清单", "风险与边界"],
+            enable_openclaw_evaluation=False,
+        ),
+        route=_route_with_profile(
+            objective_type="grounded_analysis",
+            requires_grounding=True,
+            pure_llm_path_allowed=False,
+        ),
+        blueprint=_complex_blueprint(),
+        workflow_result=WorkflowSpecResult(
+            app_id="app-1",
+            app_name="handover",
+            mode="workflow",
+            draft_hash="draft-1",
+            run_status="succeeded",
+            run_outputs={
+                "text": (
+                    "**项目边界与职责**\n"
+                    "Dify 只负责编排与展示，后端继续负责实际执行链路。依据：POST /api/v1/agent/intake/runs 用于创建任务。\n\n"
+                    "**最小状态契约**\n"
+                    "轮询最少需要 status、stage、updated_at、progress、event_cursor。依据：这些字段决定是否继续等待。\n\n"
+                    "**Dify 工作流设计**\n"
+                    "先提交任务，再轮询 GET /api/v1/agent/runs/{run_id}，最后按 terminal 输出结果。依据：接口路径与字段约束来自原文。\n\n"
+                    "**轮询退出规则**\n"
+                    "继续等待看 continue_wait 与 next_poll_after_s；成功/失败/疑似卡死取决于 terminal 与 terminal_reason。依据：字段契约已在文档列明。\n\n"
+                    "**后端改造清单**\n"
+                    "补充 run_id 持久化与 event_cursor 增量推进。依据：轮询链路依赖这些状态字段。\n\n"
+                    "**风险与边界**\n"
+                    "如果 updated_at 长时间不变，需判定为疑似卡死。依据：状态字段与轮询退出规则。"
+                ),
+                "structured_output": {
+                    "项目边界与职责": "依据：POST /api/v1/agent/intake/runs。",
+                    "最小状态契约": "依据：status、stage、updated_at、progress、event_cursor。",
+                    "Dify 工作流设计": "依据：GET /api/v1/agent/runs/{run_id} 与 terminal。",
+                    "轮询退出规则": "依据：continue_wait、next_poll_after_s、terminal_reason。",
+                    "后端改造清单": "依据：run_id 与 event_cursor。",
+                    "风险与边界": "依据：updated_at。",
+                },
+            },
+        ),
+    )
+
+    signal_map = {item.name: item for item in evaluation.signals}
+    anchors = signal_map["grounding_evidence"].metadata["matched_document_anchors"]
+    assert signal_map["grounding_evidence"].passed is True
+    assert "POST /api/v1/agent/intake/runs" in anchors
+    assert "GET /api/v1/agent/runs/{run_id}" in anchors
+    assert "updated_at" in anchors
 
 
 def test_quality_evaluator_accepts_structured_side_effect_result_when_contract_is_satisfied() -> None:

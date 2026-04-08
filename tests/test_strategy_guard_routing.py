@@ -231,15 +231,15 @@ def test_strategy_guard_rejects_downgrade_even_when_candidate_is_feasible() -> N
 def test_strategy_guard_aligns_plan_build_strategy_with_preferred_blueprint() -> None:
     guard = StrategyGuardService()
     blueprint = _blueprint(
-        "long-text-analysis-zh",
-        build_strategy="long-text-analysis",
+        "document-grounded-plan-zh",
+        build_strategy="document-grounded-plan",
         required_inputs=["document_source"],
         required_capabilities=["iteration", "llm"],
     )
 
     plan = guard.harden_plan(
         plan=ExplorationStrategyPlan(
-            preferred_blueprint_id="long-text-analysis-zh",
+            preferred_blueprint_id="document-grounded-plan-zh",
             preferred_build_strategy="minimal",
         ),
         profile=TaskFeasibilityProfile(
@@ -251,7 +251,7 @@ def test_strategy_guard_aligns_plan_build_strategy_with_preferred_blueprint() ->
     )
 
     assert plan is not None
-    assert plan.preferred_build_strategy == "long-text-analysis"
+    assert plan.preferred_build_strategy == "document-grounded-plan"
 def test_strategy_guard_allows_long_text_artifact_with_contract_based_verification() -> None:
     guard = StrategyGuardService()
     blueprint = _blueprint(

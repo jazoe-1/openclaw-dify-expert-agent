@@ -45,6 +45,7 @@ class KnowledgeValidationService:
         sample_path: Path,
         validation_query: str,
         app_name: str,
+        target_app_id: str | None = None,
         description: str = "",
         publish_workflow: bool = False,
         workflow_mode: str = "native",
@@ -80,6 +81,7 @@ class KnowledgeValidationService:
             app_name=app_name,
             validation_query=validation_query,
             dataset_id=prepared.dataset_id,
+            target_app_id=target_app_id,
             retrieval_model=retrieval_model_override or prepared.retrieval_model,
             description=description,
             publish_workflow=publish_workflow,
@@ -111,6 +113,7 @@ class KnowledgeValidationService:
         app_name: str,
         validation_query: str,
         dataset_id: str,
+        target_app_id: str | None = None,
         retrieval_model: dict[str, Any] | None = None,
         description: str = "",
         publish_workflow: bool = False,
@@ -143,6 +146,7 @@ class KnowledgeValidationService:
             app_name=app_name,
             validation_query=validation_query,
             dataset_id=dataset_id,
+            target_app_id=target_app_id,
             retrieval_model=normalized_retrieval_model,
             model_provider=provider,
             model_name=name,
@@ -180,6 +184,7 @@ class KnowledgeValidationService:
         app_name: str,
         validation_query: str,
         dataset_id: str,
+        target_app_id: str | None,
         retrieval_model: dict[str, Any],
         model_provider: str,
         model_name: str,
@@ -258,6 +263,7 @@ class KnowledgeValidationService:
                 fallback_to_published_on_failure=fallback_to_published,
                 published_validation_user="ocde-kb-validator",
                 published_certification_required=bool(publish_workflow and published_certification_required),
+                target_app_id=target_app_id,
             )
         )
 

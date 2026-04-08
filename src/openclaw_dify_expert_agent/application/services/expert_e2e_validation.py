@@ -18,7 +18,7 @@ from openclaw_dify_expert_agent.domain.expert import ExpertTaskRequest
 
 
 class ExpertE2EValidationService:
-    DEFAULT_SCENARIO_IDS = ("knowledge-chinese", "complex-capability")
+    DEFAULT_SCENARIO_IDS = ("knowledge-chinese", "advanced-suite", "complex-capability")
 
     def __init__(
         self,
@@ -78,6 +78,35 @@ class ExpertE2EValidationService:
                 allowed_actions=["build_from_blueprint", "reuse_published_workflow"],
                 tags=["advanced-suite", "iteration", "loop"],
             ),
+            ExpertE2EScenario(
+                scenario_id="long-text-analysis",
+                title="Long Text Analysis",
+                task=(
+                    "Read the supplied project report document, identify the project codename, "
+                    "summarize the main risks, and recommend next actions in Simplified Chinese."
+                ),
+                validation_query="Summarize the project report in Simplified Chinese and identify the project codename.",
+                description="Validate document-source routing and long-text analysis without relying on a knowledge base.",
+                workflow_mode="native",
+                model_profile="balanced_text",
+                preferred_language="zh-CN",
+                expected_final_blueprint_ids=["long-text-analysis-zh"],
+                allowed_actions=["build_from_blueprint"],
+                expected_execution_modes=["build_from_blueprint"],
+                request_overrides={
+                    "sample_path": None,
+                    "dataset_id": None,
+                    "document_text": (
+                        "Project report: Codename OCDE. The migration baseline is partially automated, "
+                        "but service connectivity still depends on environment-specific host aliases and "
+                        "container-reachable endpoints. Key risks: workflow reuse can hide topology drift, "
+                        "runtime smoke coverage is incomplete for long document scenarios, and operators need "
+                        "clearer upgrade boundaries before publishing reusable workflows. Next actions: add "
+                        "execution traces, strengthen migration verification, and expand end-to-end coverage."
+                    ),
+                },
+                tags=["long-text", "document", "analysis"],
+            ),
         ]
 
     def validate(
@@ -112,33 +141,42 @@ class ExpertE2EValidationService:
 
         for index, scenario in enumerate(selected_scenarios, start=1):
             app_name = f"{app_name_prefix} {index:02d} {scenario.title}"
-            request = ExpertTaskRequest(
-                task=scenario.task,
-                app_name=app_name,
-                validation_query=scenario.validation_query,
-                description=scenario.description,
-                sample_path=None if sample_path is None else str(sample_path),
-                dataset_id=dataset_id,
-                workflow_mode=scenario.workflow_mode,
-                model_profile=scenario.model_profile,
-                preferred_language=scenario.preferred_language,
-                publish_workflow=publish_workflow,
-                prefer_reuse=prefer_reuse,
-                force_refresh_memory=force_refresh_memory,
-                max_tuning_rounds=max(0, max_tuning_rounds),
-                auto_tune=True,
-                enable_openclaw_evaluation=enable_openclaw_evaluation,
-                enable_openclaw_tuning=enable_openclaw_tuning,
+            request = replace(
+                ExpertTaskRequest(
+                    task=scenario.task,
+                    app_name=app_name,
+                    validation_query=scenario.validation_query,
+                    description=scenario.description,
+                    sample_path=None if sample_path is None else str(sample_path),
+                    dataset_id=dataset_id,
+                    workflow_mode=scenario.workflow_mode,
+                    model_profile=scenario.model_profile,
+                    preferred_language=scenario.preferred_language,
+                    publish_workflow=publish_workflow,
+                    prefer_reuse=prefer_reuse,
+                    force_refresh_memory=force_refresh_memory,
+                    max_tuning_rounds=max(0, max_tuning_rounds),
+                    auto_tune=True,
+                    enable_openclaw_evaluation=enable_openclaw_evaluation,
+                    enable_openclaw_tuning=enable_openclaw_tuning,
+                ),
+                **scenario.request_overrides,
             )
             result = self._executor.execute(request)
+            execution_trace = result.execution_trace
+            initial_action = result.route.action if execution_trace is None else execution_trace.initial_action
+            final_blueprint_id = result.route.blueprint_id if execution_trace is None else (
+                execution_trace.final_blueprint_id or result.route.blueprint_id
+            )
+            expected_final_blueprint_ids = scenario.expected_final_blueprint_ids or scenario.expected_blueprint_ids
+            execution_mode = None if execution_trace is None else execution_trace.execution_mode
             success = (
                 result.run_status == "succeeded"
                 and result.quality_gate_passed
-                and (not scenario.allowed_actions or result.route.action in scenario.allowed_actions)
-                and (
-                    not scenario.expected_blueprint_ids
-                    or (result.route.blueprint_id in scenario.expected_blueprint_ids)
-                )
+                and (not scenario.allowed_actions or initial_action in scenario.allowed_actions)
+                and (not expected_final_blueprint_ids or final_blueprint_id in expected_final_blueprint_ids)
+                and (not scenario.expected_execution_modes or execution_mode in scenario.expected_execution_modes)
+                and len(result.tuning_attempts) >= max(0, scenario.min_tuning_attempt_count)
             )
             report.results.append(
                 ExpertE2EScenarioResult(
@@ -146,8 +184,15 @@ class ExpertE2EValidationService:
                     title=scenario.title,
                     app_name=app_name,
                     success=success,
+                    initial_route_action=initial_action,
                     route_action=result.route.action,
-                    final_blueprint_id=result.route.blueprint_id,
+                    initial_blueprint_id=None if execution_trace is None else execution_trace.initial_blueprint_id,
+                    final_blueprint_id=final_blueprint_id,
+                    execution_mode=execution_mode,
+                    upgrade_applied=False if execution_trace is None else execution_trace.upgrade_applied,
+                    upgrade_step_count=0 if execution_trace is None else execution_trace.upgrade_step_count,
+                    artifact_usage=None if execution_trace is None else execution_trace.artifact_usage,
+                    reference_app_usage=None if execution_trace is None else execution_trace.reference_app_usage,
                     planning_source=result.route.planning_source,
                     run_status=result.run_status,
                     quality_gate_passed=result.quality_gate_passed,
@@ -158,9 +203,13 @@ class ExpertE2EValidationService:
                     run_error=result.run_error,
                     details={
                         "expected_blueprint_ids": scenario.expected_blueprint_ids,
+                        "expected_final_blueprint_ids": scenario.expected_final_blueprint_ids,
                         "allowed_actions": scenario.allowed_actions,
+                        "expected_execution_modes": scenario.expected_execution_modes,
+                        "request_overrides": scenario.request_overrides,
                         "tuning_attempts": [item.to_mapping() for item in result.tuning_attempts],
                         "evaluation": None if result.evaluation is None else result.evaluation.to_mapping(),
+                        "execution_trace": None if execution_trace is None else execution_trace.to_mapping(),
                     },
                 )
             )

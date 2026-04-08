@@ -1,5 +1,6 @@
 from openclaw_dify_expert_agent.application.services.long_text_analysis_workflow import (
     DEFAULT_LONG_TEXT_RESPONSE_SECTIONS,
+    MIGRATION_PLAN_RESPONSE_SECTIONS,
     LongTextAnalysisWorkflowService,
 )
 from openclaw_dify_expert_agent.domain.models import ProbeResult, ProbeStatus
@@ -134,3 +135,86 @@ def test_long_text_analysis_workflow_builds_and_runs_with_validation_inputs() ->
     packager_node = next(node for node in client.synced_graph["nodes"] if node.get("id") == "code_packager_1")
     assert packager_node["data"]["type"] == "code"
     assert DEFAULT_LONG_TEXT_RESPONSE_SECTIONS
+
+
+def test_long_text_analysis_workflow_infers_migration_sections_and_prompt_contract() -> None:
+    client = FakeDifyClient()
+    service = LongTextAnalysisWorkflowService(client)
+
+    result = service.build_and_validate(
+        app_name="Migration Plan Workflow",
+        validation_inputs={
+            "document_text": (
+                "README.zh-CN.md 说明 ocde health --json 和 run-expert-task 的使用方式。"
+                "docs/MIGRATION.md 说明 Docker Desktop、Dify 容器、OpenClaw gateway 端口 18789、"
+                "BASE_URL 与 CONSOLE_API_URL 的配置要求。"
+            ),
+            "analysis_goal": (
+                "请基于附带文档输出迁移到另一台电脑的上线执行方案，"
+                "按前置检查、迁移步骤、风险与回滚、人工确认事项四段展开，"
+                "并在步骤后标注 Dify、OpenClaw gateway 或两者。"
+            ),
+        },
+        publish=False,
+    )
+
+    assert result.run_status == "succeeded"
+    assert client.synced_graph is not None
+
+    final_node = next(node for node in client.synced_graph["nodes"] if node.get("id") == "llm_final_1")
+    review_node = next(node for node in client.synced_graph["nodes"] if node.get("id") == "llm_review_1")
+    final_prompt = final_node["data"]["prompt_template"][0]["text"]
+    review_prompt = review_node["data"]["prompt_template"][0]["text"]
+
+    for section in MIGRATION_PLAN_RESPONSE_SECTIONS:
+        assert section in final_prompt
+        assert section in review_prompt
+    assert "依据：" in final_prompt
+    assert "反引号包裹的原文锚点" in final_prompt
+    assert "中间层栏目名" in final_prompt
+    assert "[依赖:Dify]" in final_prompt
+    assert "[依赖:OpenClaw gateway]" in final_prompt
+    assert "[依赖:两者]" in review_prompt
+    assert "文档未提及" in review_prompt
+
+
+def test_long_text_analysis_workflow_infers_custom_sections_from_analysis_goal() -> None:
+    client = FakeDifyClient()
+    service = LongTextAnalysisWorkflowService(client)
+
+    result = service.build_and_validate(
+        app_name="Handover Plan Workflow",
+        validation_inputs={
+            "document_text": (
+                "文档说明了 intake/runs、runs/{run_id}、result、artifacts 接口，"
+                "以及 status、stage、updated_at、progress、event_cursor 的轮询判断规则。"
+            ),
+            "analysis_goal": (
+                "请基于附件文档输出接手方案，必须严格按 "
+                "项目边界与职责、最小状态契约、Dify 工作流设计、轮询退出规则、后端改造清单、风险与边界 "
+                "六段输出。"
+            ),
+        },
+        publish=False,
+    )
+
+    assert result.run_status == "succeeded"
+    assert client.synced_graph is not None
+
+    final_node = next(node for node in client.synced_graph["nodes"] if node.get("id") == "llm_final_1")
+    packager_node = next(node for node in client.synced_graph["nodes"] if node.get("id") == "code_packager_1")
+    final_prompt = final_node["data"]["prompt_template"][0]["text"]
+    packager_code = packager_node["data"]["code"]
+
+    for section in [
+        "项目边界与职责",
+        "最小状态契约",
+        "Dify 工作流设计",
+        "轮询退出规则",
+        "后端改造清单",
+        "风险与边界",
+    ]:
+        assert section in final_prompt
+        assert section in packager_code
+    assert "批次结论" in final_prompt
+    assert "GET /api/v1/agent/runs/{run_id}" in final_prompt

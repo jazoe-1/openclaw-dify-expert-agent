@@ -136,6 +136,50 @@ class TaskFeasibilityProfilerService:
         "总结",
         "回答",
     )
+    DOCUMENT_PLAN_MARKERS = (
+        "integration plan",
+        "implementation plan",
+        "handover",
+        "runbook",
+        "status contract",
+        "polling plan",
+        "polling rule",
+        "workflow design",
+        "architecture design",
+        "集成方案",
+        "落地方案",
+        "实施方案",
+        "交接",
+        "接手",
+        "运行手册",
+        "状态契约",
+        "最小状态契约",
+        "轮询方案",
+        "轮询规则",
+        "工作流设计",
+        "后端改造清单",
+        "项目边界",
+        "职责",
+        "风险与边界",
+    )
+    DOCUMENT_GROUNDING_MARKERS = (
+        "based on the attached document",
+        "based on the document",
+        "do not invent",
+        "do not introduce undocumented",
+        "基于附件",
+        "基于附带文档",
+        "基于文档",
+        "只基于",
+        "仅基于",
+        "不得引入文档未提及",
+        "不要引入文档未提及",
+        "文档未提及",
+        "依据",
+        "引用",
+        "原文",
+        "锚点",
+    )
     EXTERNAL_MARKERS = ("http", "api", "webhook", "接口", "服务")
     TOOL_MARKERS = ("tool", "mcp", "plugin", "工具", "插件")
     CJK_RE = re.compile(r"[\u4e00-\u9fff]")
@@ -195,10 +239,22 @@ class TaskFeasibilityProfilerService:
             normalized_task,
             self.TOOL_MARKERS,
         )
+        document_planning_request = self._is_document_planning_request(
+            request=request,
+            normalized_task=normalized_task,
+        )
+        if document_planning_request:
+            requires_external_service = bool(request.service_url_template)
+            requires_tooling = bool(request.tool_name or request.provider_id)
         if requires_multimodal_preprocessing:
             requires_tooling = True
             requires_external_service = True
-        requires_grounding = requires_retrieval or self._contains_any(normalized_task, self.VERIFICATION_MARKERS)
+        requires_grounding = (
+            requires_retrieval
+            or self._contains_any(normalized_task, self.VERIFICATION_MARKERS)
+            or document_planning_request
+            or self._contains_any(normalized_task, self.DOCUMENT_GROUNDING_MARKERS)
+        )
         requires_verification = self._contains_any(normalized_task, self.VERIFICATION_MARKERS)
         requires_structured_output = self._contains_any(normalized_task, self.EXTRACTION_MARKERS) or (
             "spreadsheet" in runtime_input_kinds
@@ -349,6 +405,13 @@ class TaskFeasibilityProfilerService:
         if contract_inference is None:
             return profile
         return self.apply_contract(profile=profile, contract=contract_inference)
+
+    def _is_document_planning_request(self, *, request: ExpertTaskRequest, normalized_task: str) -> bool:
+        if request.service_url_template or request.provider_id or request.tool_name:
+            return False
+        if not request.has_document_source():
+            return False
+        return self._contains_any(normalized_task, self.DOCUMENT_PLAN_MARKERS)
 
     def apply_contract(
         self,

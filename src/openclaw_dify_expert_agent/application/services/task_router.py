@@ -61,6 +61,137 @@ class TaskRouterService:
         "question mark",
         "all question",
     )
+    DOCUMENT_SOURCE_MARKERS: tuple[str, ...] = (
+        "document",
+        "documents",
+        "file",
+        "files",
+        "attachment",
+        "attachments",
+        "attached",
+        "upload",
+        "uploaded",
+        "supplied",
+        "appendix",
+        "report",
+        "readme",
+        "markdown",
+        ".md",
+        ".pdf",
+        "文档",
+        "文件",
+        "附件",
+        "附带",
+        "上传",
+        "材料",
+        "正文",
+        "长文",
+        "长文档",
+        "说明文档",
+        "附录",
+    )
+    DOCUMENT_ANALYSIS_MARKERS: tuple[str, ...] = (
+        "analysis",
+        "analyze",
+        "analyse",
+        "summary",
+        "summarize",
+        "plan",
+        "proposal",
+        "guide",
+        "runbook",
+        "checklist",
+        "review",
+        "explain",
+        "brief",
+        "migration",
+        "cutover",
+        "rollout",
+        "deployment",
+        "upgrade",
+        "分析",
+        "总结",
+        "摘要",
+        "解读",
+        "梳理",
+        "审阅",
+        "说明",
+        "方案",
+        "执行方案",
+        "上线方案",
+        "部署方案",
+        "迁移方案",
+        "升级方案",
+        "回滚",
+        "步骤",
+        "检查项",
+        "风险",
+        "人工确认",
+    )
+    KNOWLEDGE_ROUTE_HINTS: tuple[str, ...] = (
+        "knowledge",
+        "dataset",
+        "rag",
+        "retrieval",
+        "retrieve",
+        "知识库",
+        "数据集",
+        "检索",
+        "召回",
+    )
+    MIGRATION_PLAN_SECTIONS: tuple[str, ...] = (
+        "前置检查",
+        "迁移步骤",
+        "风险与回滚",
+        "人工确认事项",
+    )
+
+    DOCUMENT_GROUNDED_PLAN_MARKERS: tuple[str, ...] = (
+        "handover",
+        "integration plan",
+        "integration design",
+        "implementation plan",
+        "status contract",
+        "workflow design",
+        "polling",
+        "polling rules",
+        "runbook",
+        "migration plan",
+        "cutover plan",
+        "交接",
+        "交接方案",
+        "接手方案",
+        "集成方案",
+        "集成设计",
+        "实施方案",
+        "运行手册",
+        "操作手册",
+        "状态契约",
+        "最小状态契约",
+        "工作流设计",
+        "轮询",
+        "轮询退出规则",
+        "日志驱动",
+        "后端改造",
+        "改造清单",
+        "边界与职责",
+    )
+    DOCUMENT_GROUNDED_PLAN_SECTION_MARKERS: tuple[str, ...] = (
+        "scope",
+        "ownership",
+        "status contract",
+        "workflow design",
+        "polling rules",
+        "backend changes",
+        "risk boundaries",
+        "边界",
+        "职责",
+        "最小状态契约",
+        "工作流设计",
+        "轮询退出规则",
+        "后端改造",
+        "风险与边界",
+    )
 
     def __init__(
         self,
@@ -103,11 +234,6 @@ class TaskRouterService:
             profile=heuristic_profile,
             contract=contract_inference,
         )
-        selection_profile = self._selection_profile(
-            request=request,
-            text=selection_text,
-            feasibility_profile=feasibility_profile,
-        )
         if contract_probe is not None and contract_probe.status != ProbeStatus.OK:
             warning = f"OpenClaw contract inference unavailable: {contract_probe.detail}"
             if warning not in feasibility_profile.warnings:
@@ -115,6 +241,11 @@ class TaskRouterService:
             reasoning = "Falling back to local feasibility heuristics for contract inference."
             if reasoning not in feasibility_profile.reasoning:
                 feasibility_profile.reasoning.append(reasoning)
+        selection_profile = self._selection_profile(
+            request=request,
+            text=selection_text,
+            feasibility_profile=feasibility_profile,
+        )
         plan, planning_source = self._strategy_plan(
             request=request,
             blueprints=blueprints,
@@ -160,7 +291,7 @@ class TaskRouterService:
         capability_surface = self._capability_surface.from_memory(exploration_memory)
         execution_contract = self._execution_contract.build(
             request=request,
-            profile=feasibility_profile,
+            profile=selection_profile,
             capability_surface=capability_surface,
         )
         base_confidence = 0.0 if plan is None else plan.confidence
@@ -169,9 +300,9 @@ class TaskRouterService:
             "planning_summary": "" if plan is None else plan.summary,
             "intent_tags": [] if plan is None else plan.intent_tags,
             "strategy_hints": [] if plan is None else plan.strategy_hints,
-            "feasibility_profile": feasibility_profile,
-            "feasibility_summary": feasibility_profile.summary_text(),
-            "feasibility_warnings": feasibility_profile.warnings,
+            "feasibility_profile": selection_profile,
+            "feasibility_summary": selection_profile.summary_text(),
+            "feasibility_warnings": selection_profile.warnings,
             "execution_contract_summary": execution_contract.summary,
         }
 
@@ -354,6 +485,20 @@ class TaskRouterService:
             for item in blueprints
             if self._guard.is_blueprint_feasible(blueprint=item, profile=feasibility_profile)
         ]
+        if self._prefers_document_grounded_plan_route(request=request, text=text):
+            document_plan_blueprints = [
+                item
+                for item in feasible_blueprints
+                if item.build_strategy == "document-grounded-plan"
+            ]
+            long_text_fallbacks = [
+                item
+                for item in feasible_blueprints
+                if item.build_strategy == "long-text-analysis"
+            ]
+            preferred_document_blueprints = [*document_plan_blueprints, *long_text_fallbacks]
+            if preferred_document_blueprints:
+                feasible_blueprints = preferred_document_blueprints
         if self._prefers_document_source_route(request=request, text=text):
             document_blueprints = [
                 item
@@ -538,12 +683,24 @@ class TaskRouterService:
                 score += 4.0
             elif memory is not None and memory.datasets:
                 score += 1.0
+        if self._has_pure_document_source(request):
+            if "document_source" in blueprint.required_inputs:
+                score += 6.0
+            if "knowledge_source" in blueprint.required_inputs and "document_source" not in blueprint.required_inputs:
+                score -= 10.0
         if self._prefers_document_source_route(request=request, text=text):
             if "document_source" in blueprint.required_inputs:
                 score += 8.0
             else:
                 score -= 6.0
-        if blueprint.build_strategy == "long-text-analysis":
+        if self._prefers_document_grounded_plan_route(request=request, text=text):
+            if blueprint.build_strategy == "document-grounded-plan":
+                score += 14.0
+            elif blueprint.build_strategy == "long-text-analysis":
+                score += 4.0
+            else:
+                score -= 10.0
+        if blueprint.build_strategy in {"long-text-analysis", "document-grounded-plan"}:
             if request.document_text:
                 score += 6.0
             elif request.runtime_files:
@@ -595,6 +752,11 @@ class TaskRouterService:
             score += 4.0
         if request.runtime_files and not request.document_text and artifact.input_contract.accepts_runtime_files:
             score += 2.5
+        if self._prefers_document_grounded_plan_route(request=request, text=text):
+            if self._artifact_is_document_grounded_plan(artifact):
+                score += 8.0
+            else:
+                score -= 12.0
         if feasibility_profile.strategy_signature and artifact.feasibility_signature == feasibility_profile.strategy_signature:
             score += 2.5
         if artifact.last_quality_gate_passed is True:
@@ -629,6 +791,18 @@ class TaskRouterService:
         text: str,
         feasibility_profile,
     ):
+        if (
+            TaskRouterService._prefers_document_source_route(request=request, text=text)
+            and TaskRouterService._has_pure_document_source(request)
+            and feasibility_profile.requires_retrieval
+        ):
+            # Attached documents can be grounded directly via document-source workflows.
+            # Do not let an over-eager contract inference force the router into
+            # knowledge-base blueprints that require a separate dataset binding.
+            feasibility_profile = replace(
+                feasibility_profile,
+                requires_retrieval=False,
+            )
         if not TaskRouterService._requires_explicit_iteration_nodes(text):
             return feasibility_profile
         if not (request.sample_path or request.dataset_id):
@@ -714,12 +888,59 @@ class TaskRouterService:
                 missing.append(item)
         return missing
 
-    @staticmethod
-    def _artifact_accepts_request(
+    @classmethod
+    def _requires_explicit_migration_contract(cls, text: str) -> bool:
+        normalized = text or ""
+        matched_sections = [
+            section
+            for section in cls.MIGRATION_PLAN_SECTIONS
+            if section in normalized
+        ]
+        if len(matched_sections) < 2:
+            return False
+        lowered = normalized.lower()
+        return "dify" in lowered or "openclaw gateway" in lowered or "依赖" in normalized
+
+    @classmethod
+    def _artifact_matches_requested_contract(
+        cls,
         *,
         artifact: WorkflowArtifactRecord,
         request: ExpertTaskRequest,
     ) -> bool:
+        request_text = cls._normalized_text(request)
+        if not cls._requires_explicit_migration_contract(request_text):
+            return True
+        artifact_text = "\n".join(
+            [
+                artifact.validation_query,
+                artifact.description,
+                artifact.planning_summary,
+                *artifact.intent_tags,
+                *artifact.strategy_hints,
+            ]
+        ).lower()
+        if not all(section.lower() in artifact_text for section in cls.MIGRATION_PLAN_SECTIONS):
+            return False
+        if "dify" in request_text and "dify" not in artifact_text:
+            return False
+        if "openclaw gateway" in request_text and "openclaw gateway" not in artifact_text:
+            return False
+        return True
+
+    @classmethod
+    def _artifact_accepts_request(
+        cls,
+        *,
+        artifact: WorkflowArtifactRecord,
+        request: ExpertTaskRequest,
+    ) -> bool:
+        request_text = cls._normalized_text(request)
+        if cls._prefers_document_grounded_plan_route(request=request, text=request_text):
+            if not cls._artifact_is_document_grounded_plan(artifact):
+                return False
+        if not cls._artifact_matches_requested_contract(artifact=artifact, request=request):
+            return False
         contract = artifact.input_contract
         accepted_inputs = set(contract.accepted_inputs)
         if request.dataset_id:
@@ -737,6 +958,12 @@ class TaskRouterService:
         if request.document_text and contract.runtime_file_mode == RUNTIME_FILE_MODE_NORMALIZE_TO_TEXT:
             return True
         return True
+
+    @staticmethod
+    def _artifact_is_document_grounded_plan(artifact: WorkflowArtifactRecord) -> bool:
+        normalized_blueprint = (artifact.blueprint_id or "").strip().lower()
+        normalized_scenario = (artifact.scenario or "").strip().lower()
+        return normalized_blueprint == "document-grounded-plan-zh" or normalized_scenario == "document-grounded-plan"
 
     @staticmethod
     def _artifact_supports_dataset_rebind(artifact: WorkflowArtifactRecord) -> bool:
@@ -760,27 +987,50 @@ class TaskRouterService:
         }
 
     @staticmethod
-    def _prefers_document_source_route(*, request: ExpertTaskRequest, text: str) -> bool:
-        if not request.document_text:
+    def _has_pure_document_source(request: ExpertTaskRequest) -> bool:
+        return request.has_document_source() and not (request.sample_path or request.dataset_id)
+
+    @classmethod
+    def _mentions_knowledge_source_request(cls, text: str) -> bool:
+        lowered = (text or "").lower()
+        return any(marker in lowered for marker in cls.KNOWLEDGE_ROUTE_HINTS)
+
+    @classmethod
+    def _prefers_document_source_route(cls, *, request: ExpertTaskRequest, text: str) -> bool:
+        if not request.has_document_source():
             return False
-        if request.runtime_files:
+        if request.service_url_template or (request.provider_id and request.tool_name):
+            return False
+        lowered = (text or "").lower()
+        if cls._mentions_knowledge_source_request(lowered):
+            return False
+        if request.runtime_files and cls._has_pure_document_source(request):
             return True
-        return any(
-            marker in text
-            for marker in (
-                "document",
-                "file",
-                "report",
-                "contract",
-                "文档",
-                "文件",
-                "上传",
-                "报告",
-                "合同",
-                "阅读理解",
-                "长文本",
-            )
+        if cls._has_pure_document_source(request) and len((request.document_text or "").strip()) >= 600:
+            return True
+        has_document_marker = any(marker in lowered for marker in cls.DOCUMENT_SOURCE_MARKERS)
+        has_analysis_marker = any(marker in lowered for marker in cls.DOCUMENT_ANALYSIS_MARKERS)
+        return has_document_marker and (has_analysis_marker or cls._has_pure_document_source(request))
+
+    @classmethod
+    def _prefers_document_grounded_plan_route(cls, *, request: ExpertTaskRequest, text: str) -> bool:
+        if not cls._has_pure_document_source(request):
+            return False
+        if request.service_url_template or (request.provider_id and request.tool_name):
+            return False
+        lowered = (text or "").lower()
+        if cls._mentions_knowledge_source_request(lowered):
+            return False
+        if cls._requires_explicit_migration_contract(text):
+            return True
+        if any(marker in lowered for marker in cls.DOCUMENT_GROUNDED_PLAN_MARKERS):
+            return True
+        matched_sections = sum(
+            1
+            for marker in cls.DOCUMENT_GROUNDED_PLAN_SECTION_MARKERS
+            if marker in lowered
         )
+        return matched_sections >= 2
 
     @staticmethod
     def _merged_capabilities(

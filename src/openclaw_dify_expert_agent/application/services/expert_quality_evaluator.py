@@ -82,6 +82,13 @@ class ExpertQualityEvaluatorService:
     KEYWORD_CLEAN_RE = re.compile(r"[^0-9a-z\u4e00-\u9fff]+")
     DATE_RE = re.compile(r"(20\d{2}[-/年]\d{1,2}[-/月]\d{1,2}(?:日)?(?:[ T]\d{1,2}:\d{2}(?::\d{2})?)?)")
     TIME_RE = re.compile(r"\b\d{1,2}:\d{2}(?::\d{2})?\b")
+    BACKTICK_ANCHOR_RE = re.compile(r"`[^`\n]{2,120}`")
+    HTTP_ROUTE_ANCHOR_RE = re.compile(r"(?i)\b(?:get|post|put|patch|delete)\s+/[a-z0-9_./{}:-]{3,160}")
+    API_PATH_ANCHOR_RE = re.compile(r"/api/[A-Za-z0-9_./{}:-]{3,160}")
+    FILE_ANCHOR_RE = re.compile(r"(?i)\b(?:[\w.-]+[\\/])*[\w.-]+\.(?:md|txt|json|ya?ml|toml|env|ini|cfg|conf|py|ps1|sh)\b")
+    ENV_VAR_ANCHOR_RE = re.compile(r"\b[A-Z][A-Z0-9_]{5,}\b")
+    COMMAND_ANCHOR_RE = re.compile(r"(?i)\bocde(?:\s+[a-z0-9_.-]+){0,4}\b")
+    SNAKE_CASE_ANCHOR_RE = re.compile(r"\b[a-z][a-z0-9]*(?:_[a-z0-9]+){1,6}\b")
     DOMAIN_HINTS = (
         "知识库",
         "项目代号",
@@ -582,7 +589,10 @@ class ExpertQualityEvaluatorService:
                 "hits",
             },
         )
+        document_anchor_markers = self._document_anchor_markers(run_outputs, output_text)
         evidence_count = len(markers) + len(output_keys)
+        if evidence_count == 0 and len(document_anchor_markers) >= 2:
+            evidence_count = len(document_anchor_markers)
         passed = evidence_count > 0
         score = min(1.0, 0.45 + (0.2 * evidence_count)) if passed else 0.0
         detail = (
@@ -596,8 +606,40 @@ class ExpertQualityEvaluatorService:
             weight=0.12,
             passed=passed,
             detail=detail,
-            metadata={"matched_markers": markers, "matched_output_keys": output_keys},
+            metadata={
+                "matched_markers": markers,
+                "matched_output_keys": output_keys,
+                "matched_document_anchors": document_anchor_markers,
+            },
         )
+
+    def _document_anchor_markers(self, run_outputs: dict[str, Any], output_text: str) -> list[str]:
+        has_structured_output = isinstance(run_outputs.get("structured_output"), dict)
+        has_sectioned_text = output_text.count("**") >= 4 or "### " in output_text
+        if not has_structured_output and not has_sectioned_text:
+            return []
+
+        anchors: list[str] = []
+        seen: set[str] = set()
+        for pattern in (
+            self.BACKTICK_ANCHOR_RE,
+            self.HTTP_ROUTE_ANCHOR_RE,
+            self.API_PATH_ANCHOR_RE,
+            self.FILE_ANCHOR_RE,
+            self.ENV_VAR_ANCHOR_RE,
+            self.COMMAND_ANCHOR_RE,
+            self.SNAKE_CASE_ANCHOR_RE,
+        ):
+            for match in pattern.finditer(output_text):
+                candidate = match.group(0).strip()
+                normalized = candidate.lower()
+                if not candidate or normalized in seen:
+                    continue
+                seen.add(normalized)
+                anchors.append(candidate)
+                if len(anchors) >= 8:
+                    return anchors
+        return anchors
 
     def _verification_evidence_signal(self, run_outputs: dict[str, Any], output_text: str) -> QualitySignal:
         lowered = output_text.lower()
@@ -1099,23 +1141,13 @@ class ExpertQualityEvaluatorService:
         output_text: str,
     ) -> str:
         acceptance_rules = self._acceptance_rules()
-        payload = {
-            "task": request.task,
-            "validation_query": request.validation_query,
-            "preferred_language": request.preferred_language,
-            "quality_threshold": request.quality_threshold,
-            "route_action": route.action,
-            "route_reason": route.reason,
-            "blueprint_id": None if blueprint is None else blueprint.blueprint_id,
-            "build_strategy": None if blueprint is None else blueprint.build_strategy,
-            "required_capabilities": [] if blueprint is None else blueprint.required_capabilities,
-            "run_status": workflow_result.run_status,
-            "run_error": workflow_result.run_error,
-            "run_source": workflow_result.run_source,
-            "outputs_excerpt": output_text[:1200],
-            "feasibility_profile": None if route.feasibility_profile is None else route.feasibility_profile.to_mapping(),
-            "forbidden_output_fields": sorted(self.REVIEW_OFF_TASK_KEYS),
-        }
+        payload = self._build_openclaw_review_payload(
+            request=request,
+            route=route,
+            blueprint=blueprint,
+            workflow_result=workflow_result,
+            output_text=output_text,
+        )
         return (
             "你是 OCDE 工作流结果质量评审器。请优先根据任务目标、最终输出、真实运行结果和验收规则，"
             "判断这次产出是否真的解决了用户问题、证据是否充分、是否适合作为可复用产物。"
@@ -1133,6 +1165,45 @@ class ExpertQualityEvaluatorService:
             "待评审数据:\n"
             f"{json.dumps(payload, ensure_ascii=False, indent=2)}"
         )
+
+    def _build_openclaw_review_payload(
+        self,
+        *,
+        request: ExpertTaskRequest,
+        route: TaskRouteDecision,
+        blueprint: CapabilityBlueprint | None,
+        workflow_result: WorkflowSpecResult,
+        output_text: str,
+    ) -> dict[str, Any]:
+        structured_output = self._review_structured_output(workflow_result.run_outputs)
+        output_keys = (
+            sorted(str(key) for key in workflow_result.run_outputs.keys())
+            if isinstance(workflow_result.run_outputs, dict)
+            else []
+        )
+        payload = {
+            "task": request.task,
+            "validation_query": request.validation_query,
+            "preferred_language": request.preferred_language,
+            "quality_threshold": request.quality_threshold,
+            "route_action": route.action,
+            "route_reason": route.reason,
+            "blueprint_id": None if blueprint is None else blueprint.blueprint_id,
+            "build_strategy": None if blueprint is None else blueprint.build_strategy,
+            "required_capabilities": [] if blueprint is None else blueprint.required_capabilities,
+            "run_status": workflow_result.run_status,
+            "run_error": workflow_result.run_error,
+            "run_source": workflow_result.run_source,
+            "outputs_excerpt": output_text[:1200],
+            "outputs_text": output_text,
+            "output_keys": output_keys,
+            "structured_output": structured_output,
+            "structured_output_section_names": self._review_structured_output_section_names(structured_output),
+            "structured_output_missing_sections": self._review_structured_output_missing_sections(structured_output),
+            "feasibility_profile": None if route.feasibility_profile is None else route.feasibility_profile.to_mapping(),
+            "forbidden_output_fields": sorted(self.REVIEW_OFF_TASK_KEYS),
+        }
+        return payload
 
     def _acceptance_rules(self) -> str:
         if self._acceptance_rules_cache is not None:
@@ -1410,6 +1481,62 @@ class ExpertQualityEvaluatorService:
                 if normalized and re.search(r"[\w\u4e00-\u9fff]", normalized):
                     values.append(normalized)
         return values
+
+    @classmethod
+    def _json_safe_review_value(cls, value: Any) -> Any:
+        if value is None or isinstance(value, (str, int, float, bool)):
+            return value
+        if isinstance(value, dict):
+            normalized: dict[str, Any] = {}
+            for key, item in value.items():
+                key_text = str(key).strip()
+                if not key_text:
+                    continue
+                normalized[key_text] = cls._json_safe_review_value(item)
+            return normalized
+        if isinstance(value, (list, tuple)):
+            return [cls._json_safe_review_value(item) for item in value]
+        return str(value).strip()
+
+    def _review_structured_output(self, run_outputs: dict[str, Any]) -> dict[str, Any] | list[Any] | None:
+        if not isinstance(run_outputs, dict):
+            return None
+        structured = self._json_safe_review_value(run_outputs.get("structured_output"))
+        if not isinstance(structured, (dict, list)):
+            return None
+        if isinstance(structured, dict):
+            meta = structured.get("_meta")
+            if isinstance(meta, dict) and "raw_answer" in meta:
+                stripped_meta = dict(meta)
+                stripped_meta.pop("raw_answer", None)
+                stripped_meta["raw_answer_omitted"] = True
+                structured = dict(structured)
+                structured["_meta"] = stripped_meta
+        return structured
+
+    @staticmethod
+    def _review_structured_output_section_names(structured_output: dict[str, Any] | list[Any] | None) -> list[str]:
+        if not isinstance(structured_output, dict):
+            return []
+        meta = structured_output.get("_meta")
+        if not isinstance(meta, dict):
+            return []
+        section_names = meta.get("section_names")
+        if not isinstance(section_names, list):
+            return []
+        return [str(item).strip() for item in section_names if str(item).strip()]
+
+    @staticmethod
+    def _review_structured_output_missing_sections(structured_output: dict[str, Any] | list[Any] | None) -> list[str]:
+        if not isinstance(structured_output, dict):
+            return []
+        meta = structured_output.get("_meta")
+        if not isinstance(meta, dict):
+            return []
+        missing_sections = meta.get("missing_sections")
+        if not isinstance(missing_sections, list):
+            return []
+        return [str(item).strip() for item in missing_sections if str(item).strip()]
 
     def _extract_output_text(self, payload: Any) -> str:
         preferred = self._preferred_output_text(payload)

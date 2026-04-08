@@ -17,7 +17,11 @@ class ExpertE2EScenario:
     model_profile: str = "small_text"
     preferred_language: str = "zh-CN"
     expected_blueprint_ids: list[str] = field(default_factory=list)
+    expected_final_blueprint_ids: list[str] = field(default_factory=list)
     allowed_actions: list[str] = field(default_factory=list)
+    expected_execution_modes: list[str] = field(default_factory=list)
+    min_tuning_attempt_count: int = 0
+    request_overrides: dict[str, Any] = field(default_factory=dict)
     tags: list[str] = field(default_factory=list)
 
     def to_mapping(self) -> dict[str, Any]:
@@ -31,7 +35,11 @@ class ExpertE2EScenario:
             "model_profile": self.model_profile,
             "preferred_language": self.preferred_language,
             "expected_blueprint_ids": self.expected_blueprint_ids,
+            "expected_final_blueprint_ids": self.expected_final_blueprint_ids,
             "allowed_actions": self.allowed_actions,
+            "expected_execution_modes": self.expected_execution_modes,
+            "min_tuning_attempt_count": self.min_tuning_attempt_count,
+            "request_overrides": self.request_overrides,
             "tags": self.tags,
         }
 
@@ -42,8 +50,15 @@ class ExpertE2EScenarioResult:
     title: str
     app_name: str
     success: bool
+    initial_route_action: str | None = None
     route_action: str | None = None
+    initial_blueprint_id: str | None = None
     final_blueprint_id: str | None = None
+    execution_mode: str | None = None
+    upgrade_applied: bool = False
+    upgrade_step_count: int = 0
+    artifact_usage: str | None = None
+    reference_app_usage: str | None = None
     planning_source: str | None = None
     run_status: str | None = None
     quality_gate_passed: bool = False
@@ -60,8 +75,15 @@ class ExpertE2EScenarioResult:
             "title": self.title,
             "app_name": self.app_name,
             "success": self.success,
+            "initial_route_action": self.initial_route_action,
             "route_action": self.route_action,
+            "initial_blueprint_id": self.initial_blueprint_id,
             "final_blueprint_id": self.final_blueprint_id,
+            "execution_mode": self.execution_mode,
+            "upgrade_applied": self.upgrade_applied,
+            "upgrade_step_count": self.upgrade_step_count,
+            "artifact_usage": self.artifact_usage,
+            "reference_app_usage": self.reference_app_usage,
             "planning_source": self.planning_source,
             "run_status": self.run_status,
             "quality_gate_passed": self.quality_gate_passed,

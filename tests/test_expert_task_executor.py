@@ -72,8 +72,10 @@ class FakeBlueprintRegistry:
 class FakeRouter:
     def __init__(self, route: TaskRouteDecision) -> None:
         self._route = route
+        self.requests = []
 
-    def route(self, **_: object) -> TaskRouteDecision:
+    def route(self, **kwargs: object) -> TaskRouteDecision:
+        self.requests.append(kwargs.get("request"))
         return self._route
 
 
@@ -183,8 +185,8 @@ class FakeKnowledgeValidation:
         self.calls.append(kwargs)
         return _to_spec_result(
             MinimalWorkflowResult(
-                app_id="rebuilt-app",
-                app_name="Rebuilt Knowledge",
+                app_id=str(kwargs.get("target_app_id") or "rebuilt-app"),
+                app_name=str(kwargs.get("target_app_id") or "Rebuilt Knowledge"),
                 mode="workflow",
                 model_provider="provider",
                 model_name="model",
@@ -199,8 +201,8 @@ class FakeKnowledgeValidation:
         self.calls.append(kwargs)
         workflow_result = _to_spec_result(
             MinimalWorkflowResult(
-                app_id="rebuilt-sample-app",
-                app_name="Rebuilt Sample Knowledge",
+                app_id=str(kwargs.get("target_app_id") or "rebuilt-sample-app"),
+                app_name=str(kwargs.get("target_app_id") or "Rebuilt Sample Knowledge"),
                 mode="workflow",
                 model_provider="provider",
                 model_name="model",
@@ -282,27 +284,29 @@ def _executor(*, minimal_results, evaluations, plans):
     )
     state = FakeState()
     publisher = FakePublisher()
+    router = FakeRouter(route)
+    minimal_workflow = FakeMinimalWorkflow(minimal_results)
     executor = ExpertTaskExecutorService(
         state=state,
         memory=FakeMemoryService(),
         blueprints=FakeBlueprintRegistry([blueprint]),
-        router=FakeRouter(route),
+        router=router,
         published_workflows=FakePublishedWorkflows(),
         publisher=publisher,
         evaluator=FakeEvaluator(evaluations),
         tuner=FakeTuner(plans),
-        minimal_workflow=FakeMinimalWorkflow(minimal_results),
+        minimal_workflow=minimal_workflow,
         http_workflow=DummyService(),
         tool_workflow=DummyService(),
         knowledge_validation=DummyService(),
         complex_workflow=DummyService(),
         advanced_nodes=DummyService(),
     )
-    return executor, state, publisher
+    return executor, state, publisher, router, minimal_workflow
 
 
 def test_executor_auto_tunes_before_publish_and_register() -> None:
-    executor, state, publisher = _executor(
+    executor, state, publisher, _, _ = _executor(
         minimal_results=[
             _minimal_result(app_id="app-1", text="OCDE"),
             _minimal_result(app_id="app-2", text="项目代号是 OCDE。"),
@@ -338,7 +342,7 @@ def test_executor_auto_tunes_before_publish_and_register() -> None:
 
 
 def test_executor_blocks_publish_when_quality_gate_fails() -> None:
-    executor, state, publisher = _executor(
+    executor, state, publisher, _, _ = _executor(
         minimal_results=[_minimal_result(app_id="app-1", text="OCDE")],
         evaluations=[_evaluation(passed=False, score=0.40)],
         plans=[],
@@ -429,6 +433,11 @@ def test_executor_rebuilds_reuse_failure_with_artifact_dataset_context() -> None
     assert result.quality_gate_passed is True
     assert knowledge_validation.calls
     assert knowledge_validation.calls[0]["dataset_id"] == "dataset-from-artifact"
+    assert result.execution_trace is not None
+    assert result.execution_trace.execution_mode == "rebuild_from_reusable_artifact"
+    assert result.execution_trace.initial_action == TASK_ROUTE_REUSE_PUBLISHED
+    assert result.execution_trace.final_action == TASK_ROUTE_BUILD_BLUEPRINT
+    assert result.execution_trace.artifact_usage == "rebuilt_from_template"
 
 
 def test_executor_can_upgrade_blueprint_during_auto_tuning() -> None:
@@ -502,6 +511,11 @@ def test_executor_can_upgrade_blueprint_during_auto_tuning() -> None:
     assert knowledge_validation.calls[0]["workflow_mode"] == "native"
     assert knowledge_validation.calls[1]["workflow_mode"] == "api-retrieval"
     assert result.tuning_attempts[0].target_blueprint_id == "knowledge-api-zh"
+    assert result.execution_trace is not None
+    assert result.execution_trace.initial_blueprint_id == "knowledge-native-zh"
+    assert result.execution_trace.final_blueprint_id == "knowledge-api-zh"
+    assert result.execution_trace.upgrade_applied is True
+    assert result.execution_trace.blueprint_lineage == ["knowledge-native-zh", "knowledge-api-zh"]
 
 
 def test_executor_blocks_infeasible_minimal_build_before_runtime() -> None:
@@ -606,6 +620,62 @@ def test_executor_normalizes_uploaded_text_file_for_long_text_workflow(tmp_path:
     assert long_text_workflow.calls
     assert long_text_workflow.calls[0]["execution_mode"] == "direct"
     assert "第一段" in long_text_workflow.calls[0]["validation_inputs"]["document_text"]
+    assert "请分析这个上传文档并总结。" in long_text_workflow.calls[0]["validation_inputs"]["analysis_goal"]
+
+
+def test_executor_uses_document_grounded_plan_blueprint_with_long_text_engine(tmp_path: Path) -> None:
+    sample = tmp_path / "handover.md"
+    sample.write_text("第一段\n第二段\n第三段", encoding="utf-8")
+    blueprint = CapabilityBlueprint(
+        blueprint_id="document-grounded-plan-zh",
+        title="document plan",
+        summary="document plan",
+        scenario="document-grounded-plan",
+        build_strategy="document-grounded-plan",
+        required_inputs=["document_source"],
+        required_capabilities=["iteration", "llm"],
+    )
+    route = TaskRouteDecision(
+        action=TASK_ROUTE_BUILD_BLUEPRINT,
+        reason="build",
+        blueprint_id="document-grounded-plan-zh",
+        required_capabilities=["iteration", "llm"],
+        recommended_model_profile="balanced_text",
+        confidence=1.0,
+    )
+    long_text_workflow = FakeLongTextWorkflow()
+    executor = ExpertTaskExecutorService(
+        state=FakeState(),
+        memory=FakeMemoryService(),
+        blueprints=FakeBlueprintRegistry([blueprint]),
+        router=FakeRouter(route),
+        published_workflows=FakePublishedWorkflows(),
+        publisher=FakePublisher(),
+        evaluator=FakeEvaluator([_evaluation(passed=True, score=0.92)]),
+        tuner=FakeTuner([]),
+        minimal_workflow=FakeMinimalWorkflow([_minimal_result(app_id="unused", text="unused")]),
+        http_workflow=DummyService(),
+        tool_workflow=DummyService(),
+        knowledge_validation=DummyService(),
+        complex_workflow=DummyService(),
+        advanced_nodes=DummyService(),
+        long_text_workflow=long_text_workflow,
+    )
+
+    result = executor.execute(
+        ExpertTaskRequest(
+            task="请基于上传文档输出交接方案和运行手册。",
+            app_name="document-plan",
+            runtime_files=[RuntimeFileReference(path=str(sample))],
+            publish_workflow=False,
+        )
+    )
+
+    assert result.run_status == "succeeded"
+    assert long_text_workflow.calls
+    assert long_text_workflow.calls[0]["execution_mode"] == "chunked_reduce"
+    assert "第一段" in long_text_workflow.calls[0]["validation_inputs"]["document_text"]
+    assert "交接方案" in long_text_workflow.calls[0]["validation_inputs"]["analysis_goal"]
 
 
 def test_executor_passes_expanded_knowledge_query_mode_to_builder() -> None:
@@ -787,6 +857,143 @@ def test_executor_reuses_long_text_artifact_with_document_text_input() -> None:
     assert result.run_status == "succeeded"
     assert published_workflows.calls
     assert published_workflows.calls[0]["inputs"]["document_text"] == "这是新的文档正文。"
+    assert "请复用已有能力分析这份文档。" in published_workflows.calls[0]["inputs"]["analysis_goal"]
+    assert "请总结关键结论" in published_workflows.calls[0]["inputs"]["analysis_goal"]
+
+
+def test_executor_syncs_into_existing_target_app_for_minimal_blueprint() -> None:
+    executor, _, _, router, minimal_workflow = _executor(
+        minimal_results=[_minimal_result(app_id="existing-app-1", text="OCDE")],
+        evaluations=[_evaluation(passed=True, score=0.91)],
+        plans=[],
+    )
+
+    result = executor.execute(
+        ExpertTaskRequest(
+            task="Answer in Chinese.",
+            app_name="minimal",
+            target_app_id="existing-app-1",
+            prefer_reuse=True,
+            publish_workflow=False,
+        )
+    )
+
+    assert result.run_status == "succeeded"
+    assert router.requests
+    assert router.requests[0].prefer_reuse is False
+    assert minimal_workflow.requests
+    assert minimal_workflow.requests[0].target_app_id == "existing-app-1"
+    assert result.execution_trace is not None
+    assert result.execution_trace.requested_target_app_id == "existing-app-1"
+    assert result.execution_trace.target_app_usage == "sync_existing_draft"
+
+
+def test_executor_passes_target_app_id_to_knowledge_builder() -> None:
+    blueprint = CapabilityBlueprint(
+        blueprint_id="knowledge-api-zh",
+        title="knowledge api",
+        summary="knowledge",
+        scenario="knowledge-api",
+        build_strategy="knowledge-api",
+        required_inputs=["knowledge_source"],
+        required_capabilities=["knowledge-base", "http-service"],
+    )
+    route = TaskRouteDecision(
+        action=TASK_ROUTE_BUILD_BLUEPRINT,
+        reason="build",
+        blueprint_id="knowledge-api-zh",
+        required_capabilities=["knowledge-base", "http-service"],
+        recommended_model_profile="balanced_text",
+        confidence=1.0,
+    )
+    knowledge_validation = FakeKnowledgeValidation()
+    executor = ExpertTaskExecutorService(
+        state=FakeState(),
+        memory=FakeMemoryService(),
+        blueprints=FakeBlueprintRegistry([blueprint]),
+        router=FakeRouter(route),
+        published_workflows=FakePublishedWorkflows(),
+        publisher=FakePublisher(),
+        evaluator=FakeEvaluator([_evaluation(passed=True, score=0.92)]),
+        tuner=FakeTuner([]),
+        minimal_workflow=DummyService(),
+        http_workflow=DummyService(),
+        tool_workflow=DummyService(),
+        knowledge_validation=knowledge_validation,
+        complex_workflow=DummyService(),
+        advanced_nodes=DummyService(),
+    )
+
+    result = executor.execute(
+        ExpertTaskRequest(
+            task="Answer with grounded evidence.",
+            app_name="knowledge",
+            dataset_id="dataset-1",
+            target_app_id="existing-app-1",
+            publish_workflow=False,
+        )
+    )
+
+    assert result.run_status == "succeeded"
+    assert knowledge_validation.calls
+    assert knowledge_validation.calls[0]["target_app_id"] == "existing-app-1"
+    assert result.workflow_result is not None
+    assert result.workflow_result.app_id == "existing-app-1"
+    assert result.execution_trace is not None
+    assert result.execution_trace.target_app_usage == "sync_existing_draft"
+
+
+def test_executor_rejects_target_app_for_advanced_suite() -> None:
+    blueprint = CapabilityBlueprint(
+        blueprint_id="advanced-node-suite-zh",
+        title="advanced suite",
+        summary="advanced",
+        scenario="advanced-suite",
+        build_strategy="advanced-suite",
+        required_inputs=["knowledge_source"],
+        required_capabilities=["knowledge-base", "iteration", "loop"],
+    )
+    route = TaskRouteDecision(
+        action=TASK_ROUTE_BUILD_BLUEPRINT,
+        reason="build",
+        blueprint_id="advanced-node-suite-zh",
+        required_capabilities=["knowledge-base", "iteration", "loop"],
+        recommended_model_profile="balanced_text",
+        confidence=1.0,
+    )
+    executor = ExpertTaskExecutorService(
+        state=FakeState(),
+        memory=FakeMemoryService(),
+        blueprints=FakeBlueprintRegistry([blueprint]),
+        router=FakeRouter(route),
+        published_workflows=FakePublishedWorkflows(),
+        publisher=FakePublisher(),
+        evaluator=FakeEvaluator([]),
+        tuner=FakeTuner([]),
+        minimal_workflow=DummyService(),
+        http_workflow=DummyService(),
+        tool_workflow=DummyService(),
+        knowledge_validation=DummyService(),
+        complex_workflow=DummyService(),
+        advanced_nodes=DummyService(),
+    )
+
+    result = executor.execute(
+        ExpertTaskRequest(
+            task="Build the advanced suite.",
+            app_name="advanced-suite",
+            dataset_id="dataset-1",
+            target_app_id="existing-app-1",
+            publish_workflow=False,
+        )
+    )
+
+    assert result.run_status == "failed"
+    assert result.run_error is not None
+    assert "target_app_id only supports bounded sync" in result.run_error
+    assert result.execution_trace is not None
+    assert result.execution_trace.requested_target_app_id == "existing-app-1"
+    assert result.execution_trace.target_app_usage == "requested_existing_app_not_reached"
 
 
 def test_combine_suite_result_produces_clean_advanced_node_summary() -> None:

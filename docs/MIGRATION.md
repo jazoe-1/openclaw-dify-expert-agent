@@ -33,9 +33,26 @@ Dify settings resolve in this order:
 4. If Dify workflows need to call Dify service APIs from inside Docker, set `DIFY_WORKFLOW_SERVICE_API_BASE_URL` to a hostname reachable from the container. For the standard Docker Compose deployment, prefer `http://api:5001`. Use `http://host.docker.internal` only when your own deployment topology requires it.
 5. If the workflow runtime must call host-side services such as a local OpenClaw gateway, set `DIFY_WORKFLOW_HOST_ALIAS` to a hostname that containers on the target machine can resolve. The default is `host.docker.internal`, but Linux hosts or custom Docker networks may need a different alias.
 6. Run `ocde health --json`. The health check now includes a temporary runtime smoke workflow so it can catch workflow-side connectivity issues before you hand the skill to users.
-7. Run `ocde install-skill`.
-8. Optionally import a previously exported expert-state bundle if you want to carry over exploration memory and reusable workflow metadata.
-9. Run a real workflow build and validation before handing the skill to users.
+7. Run `ocde audit-migration-readiness --json` to verify that the current workspace, installed skill manifest, and reusable artifact bindings still line up with the target Dify environment.
+8. If the audit reports stale reusable artifacts with hard dependency drift, run `ocde quarantine-migration-drifts --json` to mark them as quarantined before reuse routing sees them again.
+9. Run `ocde install-skill`.
+10. Optionally import a previously exported expert-state bundle if you want to carry over exploration memory and reusable workflow metadata.
+11. Run a real workflow build and validation before handing the skill to users.
+12. If you decide some quarantined migration-drift artifacts are just stale history and should not be recovered, run `ocde prune-migration-drift-artifacts --apply --json`. The command exports a backup bundle before pruning those local records.
+
+## How to read the migration audit
+
+`ocde audit-migration-readiness --json` now returns:
+
+- `recommended_actions`: top-level next steps for the current machine or target Dify environment
+- `artifacts[].remediation_steps`: concrete recovery steps for each reusable workflow artifact
+- `reuse_routing_ready`: whether current local reuse routing is already safe after quarantine containment
+- `contained_artifact_count`: reusable artifacts that still have dependency drift, but are already isolated from reuse routing by quarantine
+
+When `ready` is `false`, fix the top-level blockers first, then work through artifact-level remediation for any reusable workflow you still want to keep.
+If `ready` is `false` but `reuse_routing_ready` is `true`, the current machine is already protected against accidental reuse of the drifted artifacts, but those quarantined artifacts still need rebuild or rebinding before they can become healthy reusable assets again.
+
+`ocde prune-migration-drift-artifacts --json` is a dry run by default. It shows which quarantined migration-drift artifacts would be removed without touching the local registry. Add `--apply` to export a backup bundle and perform the prune.
 
 ## Important note about the installed skill
 
@@ -72,6 +89,8 @@ python -m venv .venv
 .venv\Scripts\python -m pip install -U pip
 .venv\Scripts\python -m pip install -e .[dev]
 .venv\Scripts\ocde health --json
+.venv\Scripts\ocde audit-migration-readiness --json
+.venv\Scripts\ocde quarantine-migration-drifts --json
 .venv\Scripts\ocde install-skill
 .venv\Scripts\ocde build-minimal-workflow --name "Smoke Test" --query "Say hello in one sentence." --json
 $env:DIFY_WORKFLOW_SERVICE_API_BASE_URL="http://api:5001"

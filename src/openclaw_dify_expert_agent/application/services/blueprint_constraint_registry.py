@@ -126,6 +126,25 @@ class BlueprintConstraintRegistryService:
                 auto_upgrade_rank=3,
                 fallback_blueprint_ids=["complex-capability-zh"],
             ),
+            "document-grounded-plan-zh": BlueprintCapabilityContract(
+                blueprint_id="document-grounded-plan-zh",
+                supported_workload_scales=[
+                    WORKLOAD_SCALE_TINY,
+                    WORKLOAD_SCALE_SMALL,
+                    WORKLOAD_SCALE_MEDIUM,
+                    WORKLOAD_SCALE_LARGE,
+                    WORKLOAD_SCALE_HUGE,
+                ],
+                max_direct_prompt_tokens=2800,
+                handles_large_inputs_via_iteration=True,
+                supports_grounding=True,
+                supports_verification=True,
+                supports_structured_output=True,
+                preferred_model_profile=MODEL_PROFILE_BALANCED_TEXT,
+                upgrade_tracks=["iterative-analysis", "document-grounded-plan"],
+                auto_upgrade_rank=2,
+                fallback_blueprint_ids=["advanced-node-suite-zh"],
+            ),
             "long-text-analysis-zh": BlueprintCapabilityContract(
                 blueprint_id="long-text-analysis-zh",
                 supported_workload_scales=[
@@ -146,6 +165,9 @@ class BlueprintConstraintRegistryService:
                 fallback_blueprint_ids=["advanced-node-suite-zh"],
             ),
         }
+
+    def list_contracts(self) -> list[BlueprintCapabilityContract]:
+        return [self._contracts[key] for key in sorted(self._contracts)]
 
     def contract_for(self, blueprint_id: str) -> BlueprintCapabilityContract:
         return self._contracts.get(

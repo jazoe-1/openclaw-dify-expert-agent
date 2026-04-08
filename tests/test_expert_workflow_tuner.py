@@ -677,3 +677,39 @@ def test_tuner_switches_long_text_to_chunked_mode_when_direct_mode_fails() -> No
     assert plan is not None
     assert plan.strategy == "switch_long_text_execution_mode:chunked_reduce"
     assert plan.request_overrides["long_text_execution_mode"] == "chunked_reduce"
+
+
+def test_tuner_switches_document_grounded_plan_to_chunked_mode_when_direct_mode_fails() -> None:
+    tuner = ExpertWorkflowTunerService()
+
+    plan = tuner.plan_next_attempt(
+        request=ExpertTaskRequest(
+            task="Generate a document-grounded handover plan.",
+            app_name="document-plan",
+            long_text_execution_mode="direct",
+        ),
+        blueprint=CapabilityBlueprint(
+            blueprint_id="document-grounded-plan-zh",
+            title="document-plan",
+            summary="document-plan",
+            scenario="document-grounded-plan",
+            build_strategy="document-grounded-plan",
+        ),
+        evaluation=ExpertQualityEvaluation(
+            score=0.40,
+            threshold=0.72,
+            passed=False,
+            summary="failed",
+            signals=[
+                QualitySignal("workflow_execution", 1.0, 0.35, True, "ok"),
+                QualitySignal("output_presence", 1.0, 0.15, True, "ok"),
+                QualitySignal("task_alignment", 0.2, 0.15, False, "task"),
+                QualitySignal("scenario_alignment", 0.2, 0.20, False, "scenario"),
+            ],
+        ),
+        prior_attempts=[],
+    )
+
+    assert plan is not None
+    assert plan.strategy == "switch_long_text_execution_mode:chunked_reduce"
+    assert plan.request_overrides["long_text_execution_mode"] == "chunked_reduce"

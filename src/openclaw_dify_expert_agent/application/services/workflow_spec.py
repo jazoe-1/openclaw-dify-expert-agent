@@ -18,13 +18,16 @@ class WorkflowSpecService:
         if login_probe.status == ProbeStatus.ERROR:
             raise RuntimeError(login_probe.detail)
 
-        create_probe, app = self._dify.create_app(
-            name=spec.app_name,
-            mode=spec.mode,
-            description=spec.description,
-        )
-        if create_probe.status == ProbeStatus.ERROR or app is None:
-            raise RuntimeError(create_probe.detail)
+        if spec.target_app_id:
+            app = self._resolve_target_app(spec=spec)
+        else:
+            create_probe, app = self._dify.create_app(
+                name=spec.app_name,
+                mode=spec.mode,
+                description=spec.description,
+            )
+            if create_probe.status == ProbeStatus.ERROR or app is None:
+                raise RuntimeError(create_probe.detail)
 
         app_id = str(app["id"])
         app_name = str(app["name"])
@@ -321,6 +324,28 @@ class WorkflowSpecService:
         if draft_probe.status == ProbeStatus.ERROR or draft_data is None:
             return None
         return self._extract_draft_hash(draft_data)
+
+    def _resolve_target_app(self, *, spec: WorkflowSpec) -> dict[str, object]:
+        app_probe, app = self._dify.get_app_summary(spec.target_app_id or "")
+        if app_probe.status == ProbeStatus.ERROR:
+            raise RuntimeError(app_probe.detail)
+        if app is None:
+            raise RuntimeError(app_probe.detail)
+
+        app_id = str(app.get("id") or "").strip()
+        app_name = str(app.get("name") or spec.app_name).strip() or spec.app_name
+        app_mode = str(app.get("mode") or spec.mode).strip() or spec.mode
+        if not app_id:
+            raise RuntimeError("Target app summary did not include an id.")
+        if app_mode != spec.mode:
+            raise RuntimeError(
+                f"Target app {app_id} uses mode '{app_mode}', but the requested workflow spec requires '{spec.mode}'."
+            )
+        return {
+            "id": app_id,
+            "name": app_name,
+            "mode": app_mode,
+        }
 
     @staticmethod
     def _extract_draft_hash(payload: dict[str, object]) -> str | None:

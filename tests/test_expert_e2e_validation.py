@@ -3,7 +3,11 @@ from pathlib import Path
 from openclaw_dify_expert_agent.application.services.expert_e2e_validation import (
     ExpertE2EValidationService,
 )
-from openclaw_dify_expert_agent.domain.expert import ExpertTaskResult, TaskRouteDecision
+from openclaw_dify_expert_agent.domain.expert import (
+    ExpertExecutionTrace,
+    ExpertTaskResult,
+    TaskRouteDecision,
+)
 from openclaw_dify_expert_agent.domain.models import HealthReport, ProbeResult, ProbeStatus
 from openclaw_dify_expert_agent.domain.quality import ExpertQualityEvaluation
 from openclaw_dify_expert_agent.domain.workflow_spec import WorkflowSpecResult
@@ -28,6 +32,7 @@ class FakeExecutor:
 
 
 def _result(*, action: str, blueprint_id: str, run_status: str = "succeeded", quality_gate_passed: bool = True):
+    execution_mode = "build_from_blueprint" if action == "build_from_blueprint" else action
     return ExpertTaskResult(
         route=TaskRouteDecision(
             action=action,
@@ -43,6 +48,17 @@ def _result(*, action: str, blueprint_id: str, run_status: str = "succeeded", qu
             workflow_run_id="run-1",
             run_status=run_status,
             run_outputs={"text": "ok"},
+        ),
+        execution_trace=ExpertExecutionTrace(
+            execution_mode=execution_mode,
+            initial_action=action,
+            final_action=action,
+            initial_blueprint_id=blueprint_id,
+            final_blueprint_id=blueprint_id,
+            blueprint_lineage=[blueprint_id],
+            upgrade_applied=False,
+            upgrade_step_count=0,
+            upgrade_summary=f"No automatic blueprint upgrade applied; final blueprint remained {blueprint_id}.",
         ),
         run_status=run_status,
         run_outputs={"text": "ok"},
@@ -69,6 +85,7 @@ def test_e2e_validation_runs_recommended_scenarios_and_writes_report(tmp_path: P
         executor=FakeExecutor(
             [
                 _result(action="build_from_blueprint", blueprint_id="knowledge-native-zh"),
+                _result(action="build_from_blueprint", blueprint_id="advanced-node-suite-zh"),
                 _result(action="build_from_blueprint", blueprint_id="complex-capability-zh"),
             ]
         ),
@@ -81,8 +98,8 @@ def test_e2e_validation_runs_recommended_scenarios_and_writes_report(tmp_path: P
     )
 
     assert report.success is True
-    assert report.scenario_ids == ["knowledge-chinese", "complex-capability"]
-    assert len(report.results) == 2
+    assert report.scenario_ids == ["knowledge-chinese", "advanced-suite", "complex-capability"]
+    assert len(report.results) == 3
     assert report_path.exists()
 
 
@@ -109,3 +126,37 @@ def test_e2e_validation_stops_after_health_errors(tmp_path: Path) -> None:
     assert report.results == []
     assert executor.requests == []
     assert report_path.exists()
+
+
+def test_e2e_validation_applies_scenario_request_overrides(tmp_path: Path) -> None:
+    executor = FakeExecutor(
+        [
+            _result(action="build_from_blueprint", blueprint_id="long-text-analysis-zh"),
+        ]
+    )
+    service = ExpertE2EValidationService(
+        healthcheck=FakeHealthcheck(
+            HealthReport(
+                probes=[
+                    ProbeResult(name="openclaw.runtime", status=ProbeStatus.OK, detail="ok"),
+                    ProbeResult(name="dify.login", status=ProbeStatus.OK, detail="ok"),
+                ]
+            )
+        ),
+        executor=executor,
+        report_dir=tmp_path,
+    )
+
+    report, _ = service.validate(
+        app_name_prefix="OCDE E2E",
+        sample_path=tmp_path / "sample.txt",
+        scenario_ids=["long-text-analysis"],
+    )
+
+    assert report.success is True
+    assert len(executor.requests) == 1
+    request = executor.requests[0]
+    assert request.sample_path is None
+    assert request.dataset_id is None
+    assert "Codename OCDE" in request.document_text
+    assert report.results[0].final_blueprint_id == "long-text-analysis-zh"

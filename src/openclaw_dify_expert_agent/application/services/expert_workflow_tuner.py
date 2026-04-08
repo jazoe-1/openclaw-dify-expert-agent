@@ -144,7 +144,7 @@ class ExpertWorkflowTunerService:
             if plan is not None:
                 return plan
 
-        if blueprint.build_strategy == "long-text-analysis":
+        if blueprint.build_strategy in {"long-text-analysis", "document-grounded-plan"}:
             plan = self._long_text_structure_plan(
                 request=request,
                 evaluation=evaluation,
@@ -764,7 +764,7 @@ class ExpertWorkflowTunerService:
 
         long_text_execution_mode = overrides.get("long_text_execution_mode")
         if (
-            target_blueprint.build_strategy == "long-text-analysis"
+            target_blueprint.build_strategy in {"long-text-analysis", "document-grounded-plan"}
             and isinstance(long_text_execution_mode, str)
             and long_text_execution_mode.strip().lower()
             in {LONG_TEXT_EXECUTION_DIRECT, LONG_TEXT_EXECUTION_CHUNKED_REDUCE}

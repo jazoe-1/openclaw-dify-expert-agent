@@ -66,6 +66,22 @@ class ArtifactLifecycleGovernorService:
             tags.append("published-certification-failed")
         elif artifact.published:
             tags.append("legacy-certification-missing")
+        for tag in artifact.lifecycle_tags:
+            normalized = str(tag).strip()
+            if normalized and normalized not in tags:
+                tags.append(normalized)
+
+        if artifact.lifecycle_status == ARTIFACT_LIFECYCLE_QUARANTINED and "migration-drift" in tags:
+            return ArtifactLifecycleAssessment(
+                status=ARTIFACT_LIFECYCLE_QUARANTINED,
+                reason=(
+                    artifact.lifecycle_reason
+                    or "Artifact failed migration readiness checks and should not be reused until dependencies are rebound."
+                ),
+                checked_at=checked_at,
+                tags=tags,
+                reuse_allowed=False,
+            )
 
         if not artifact.published:
             return ArtifactLifecycleAssessment(

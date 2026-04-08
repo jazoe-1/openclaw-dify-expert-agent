@@ -11,12 +11,18 @@ import typer
 from openclaw_dify_expert_agent.application.services.blueprint_registry import (
     BlueprintRegistryService,
 )
+from openclaw_dify_expert_agent.application.services.blueprint_constraint_registry import (
+    BlueprintConstraintRegistryService,
+)
 from openclaw_dify_expert_agent.application.services.bootstrap import BootstrapService
 from openclaw_dify_expert_agent.application.services.advanced_node_validation import (
     AdvancedNodeValidationService,
 )
 from openclaw_dify_expert_agent.application.services.artifact_lifecycle_governor import (
     ArtifactLifecycleGovernorService,
+)
+from openclaw_dify_expert_agent.application.services.artifact_registry_maintenance import (
+    ArtifactRegistryMaintenanceService,
 )
 from openclaw_dify_expert_agent.application.services.component_library import (
     ComponentLibraryService,
@@ -53,6 +59,9 @@ from openclaw_dify_expert_agent.application.services.long_text_analysis_workflow
     LongTextAnalysisWorkflowService,
 )
 from openclaw_dify_expert_agent.application.services.minimal_workflow import MinimalWorkflowService
+from openclaw_dify_expert_agent.application.services.migration_readiness import (
+    MigrationReadinessService,
+)
 from openclaw_dify_expert_agent.application.services.openclaw_route_planner import (
     OpenClawRoutePlannerService,
 )
@@ -83,6 +92,10 @@ from openclaw_dify_expert_agent.application.services.workflow_blocks import Work
 from openclaw_dify_expert_agent.application.services.workflow_snapshots import WorkflowBlockSnapshotService
 from openclaw_dify_expert_agent.application.services.workflow_spec import WorkflowSpecService
 from openclaw_dify_expert_agent.domain.expert import ExpertTaskRequest
+from openclaw_dify_expert_agent.domain.migration import (
+    ArtifactMigrationAudit,
+    MigrationReadinessReport,
+)
 from openclaw_dify_expert_agent.domain.models import ProbeResult
 from openclaw_dify_expert_agent.domain.runtime_inputs import RuntimeFileReference
 from openclaw_dify_expert_agent.domain.workflow import (
@@ -173,6 +186,10 @@ def _blueprint_registry() -> BlueprintRegistryService:
     return BlueprintRegistryService(blueprint_file)
 
 
+def _blueprint_constraints() -> BlueprintConstraintRegistryService:
+    return BlueprintConstraintRegistryService()
+
+
 def _exploration_memory(settings: Settings) -> ExplorationMemoryService:
     return ExplorationMemoryService(
         settings,
@@ -254,6 +271,14 @@ def _expert_e2e_validation(settings: Settings) -> ExpertE2EValidationService:
     )
 
 
+def _migration_readiness(settings: Settings) -> MigrationReadinessService:
+    return MigrationReadinessService(
+        settings,
+        dify=_dify(settings),
+        state=_expert_state(settings),
+    )
+
+
 def _component_library(settings: Settings) -> ComponentLibraryService:
     return ComponentLibraryService(
         minimal_workflow=MinimalWorkflowService(_dify(settings)),
@@ -267,6 +292,13 @@ def _test_workflow_cleanup(settings: Settings) -> WorkflowCleanupService:
     return WorkflowCleanupService(
         dify=_dify(settings),
         state=_expert_state(settings),
+    )
+
+
+def _artifact_registry_maintenance(settings: Settings) -> ArtifactRegistryMaintenanceService:
+    return ArtifactRegistryMaintenanceService(
+        state=_expert_state(settings),
+        backup_root=settings.runtime_dir / "artifact-cleanups",
     )
 
 
@@ -286,6 +318,83 @@ def _safe_terminal_text(text: str) -> str:
 
 def _echo_json(payload: object, *, ensure_ascii: bool = False) -> None:
     typer.echo(_safe_terminal_text(json.dumps(payload, ensure_ascii=ensure_ascii, indent=2)))
+
+
+def _echo_migration_issue(issue, *, indent: str = "") -> None:
+    typer.echo(f"{indent}[{issue.severity}] {issue.code}: {issue.message}")
+
+
+def _echo_migration_artifact(audit: ArtifactMigrationAudit) -> None:
+    typer.echo(
+        "artifact="
+        f"{audit.app_name} | record_id={audit.record_id} | ready={audit.ready} | "
+        f"contained_by_quarantine={audit.contained_by_quarantine} | "
+        f"blueprint_id={audit.blueprint_id} | scenario={audit.scenario} | app_id={audit.app_id}"
+    )
+    for issue in audit.issues:
+        _echo_migration_issue(issue, indent="  ")
+    for step in audit.remediation_steps:
+        typer.echo(f"  remediation: {step}")
+
+
+def _echo_migration_report_text(report: MigrationReadinessReport) -> None:
+    typer.echo(f"ready={report.ready}")
+    typer.echo(f"reuse_routing_ready={report.reuse_routing_ready}")
+    typer.echo(f"source={report.source}")
+    if report.source_bundle_path:
+        typer.echo(f"source_bundle_path={report.source_bundle_path}")
+    typer.echo(f"artifact_count={report.artifact_count}")
+    typer.echo(f"blocking_artifact_count={report.blocking_artifact_count}")
+    typer.echo(f"contained_artifact_count={report.contained_artifact_count}")
+    typer.echo(f"severity_counts={report.severity_counts}")
+    typer.echo(f"current_dify_base_url={report.current_dify_base_url}")
+    if report.source_dify_base_url:
+        typer.echo(f"source_dify_base_url={report.source_dify_base_url}")
+    typer.echo(f"workflow_service_api_base_url={report.workflow_service_api_base_url}")
+    typer.echo(f"workflow_host_alias={report.workflow_host_alias}")
+    if report.install_manifest_path:
+        typer.echo(f"install_manifest_path={report.install_manifest_path}")
+
+    if report.recommended_actions:
+        typer.echo("recommended_actions:")
+        for action in report.recommended_actions:
+            typer.echo(f"- {action}")
+
+    if report.issues:
+        typer.echo("report_issues:")
+        for issue in report.issues:
+            _echo_migration_issue(issue, indent="  ")
+
+    blocking_artifacts = [
+        item for item in report.artifacts
+        if item.issues and not item.contained_by_quarantine and not item.ready
+    ]
+    contained_artifacts = [item for item in report.artifacts if item.contained_by_quarantine]
+    warned_artifacts = [
+        item for item in report.artifacts
+        if item.issues and not item.contained_by_quarantine and item.ready
+    ]
+    healthy_artifact_count = max(
+        0,
+        len(report.artifacts) - len(blocking_artifacts) - len(contained_artifacts) - len(warned_artifacts),
+    )
+    if healthy_artifact_count:
+        typer.echo(f"healthy_artifacts={healthy_artifact_count}")
+
+    if blocking_artifacts:
+        typer.echo("blocking_artifacts:")
+        for audit in blocking_artifacts:
+            _echo_migration_artifact(audit)
+
+    if contained_artifacts:
+        typer.echo("contained_artifacts:")
+        for audit in contained_artifacts:
+            _echo_migration_artifact(audit)
+
+    if warned_artifacts:
+        typer.echo("warning_artifacts:")
+        for audit in warned_artifacts:
+            _echo_migration_artifact(audit)
 
 
 def _load_spec_file(spec_path: Path) -> WorkflowSpec:
@@ -343,6 +452,10 @@ def _workflow_result_payload(result) -> dict[str, object]:
         "published_certified_at": result.published_certified_at,
         "published_certification_error": result.published_certification_error,
     }
+
+
+def _execution_trace_payload(trace) -> dict[str, object] | None:
+    return None if trace is None else trace.to_mapping()
 
 
 def _runtime_files_from_paths(paths: list[Path] | None) -> list[RuntimeFileReference]:
@@ -441,7 +554,10 @@ def inspect_workspace_resources(
 
 @app.command("refresh-exploration-memory")
 def refresh_exploration_memory(
-    reference_app_id: str = typer.Option("", help="Optional Dify app id used to inspect real block configs."),
+    reference_app_id: str = typer.Option(
+        "",
+        help="Optional Dify app id used to inspect real block configs and snapshots. It does not patch that app in place.",
+    ),
     snapshot_blocks: bool = typer.Option(False, help="Snapshot real block configs when --reference-app-id is provided."),
     as_json: bool = typer.Option(False, "--json", help="Print JSON instead of text."),
 ) -> None:
@@ -507,10 +623,23 @@ def list_blueprints(
 
 @app.command("list-registered-workflows")
 def list_registered_workflows(
+    lifecycle_status: list[str] = typer.Option(
+        [],
+        "--lifecycle-status",
+        help="Repeat this option to keep only artifacts in the selected lifecycle states.",
+    ),
+    required_tag: list[str] = typer.Option(
+        [],
+        "--required-tag",
+        help="Repeat this option to keep only artifacts that contain all selected lifecycle tags.",
+    ),
     as_json: bool = typer.Option(False, "--json", help="Print JSON instead of text."),
 ) -> None:
     settings = _settings()
-    items = _expert_state(settings).list_workflow_artifacts()
+    items = _expert_state(settings).list_workflow_artifacts(
+        lifecycle_statuses=lifecycle_status,
+        required_tags=required_tag,
+    )
     payload = [item.to_mapping() for item in items]
 
     if as_json:
@@ -520,7 +649,8 @@ def list_registered_workflows(
     for item in items:
         typer.echo(
             f"{item.record_id} | app={item.app_name} | published={item.published} | "
-            f"reuse_count={item.reuse_count} | scenario={item.scenario}"
+            f"reuse_count={item.reuse_count} | scenario={item.scenario} | "
+            f"lifecycle={item.lifecycle_status} | tags={','.join(item.lifecycle_tags)}"
         )
     raise typer.Exit(code=0)
 
@@ -621,6 +751,49 @@ def cleanup_test_workflows(
     for probe in report.delete_probes:
         _print_probe(probe)
     raise typer.Exit(code=0 if success else 1)
+
+
+@app.command("prune-migration-drift-artifacts")
+def prune_migration_drift_artifacts(
+    apply: bool = typer.Option(
+        False,
+        help="Actually back up and remove quarantined migration-drift artifacts from the local registry. Dry-run by default.",
+    ),
+    backup_path: Path | None = typer.Option(
+        None,
+        help="Optional JSON bundle backup path written before removal when --apply is set.",
+    ),
+    as_json: bool = typer.Option(False, "--json", help="Print JSON instead of text."),
+) -> None:
+    settings = _settings()
+    report = _artifact_registry_maintenance(settings).prune_quarantined_migration_drifts(
+        apply=apply,
+        backup_path=backup_path,
+    )
+    payload = report.to_mapping()
+
+    if as_json:
+        _echo_json(payload)
+        raise typer.Exit(code=0)
+
+    typer.echo(f"apply_requested={report.apply_requested}")
+    typer.echo(f"matched_count={report.matched_count}")
+    typer.echo(f"removed_count={report.removed_count}")
+    if report.backup_path:
+        typer.echo(f"backup_path={report.backup_path}")
+    if report.artifact_path:
+        typer.echo(f"artifact_path={report.artifact_path}")
+    if report.matched_artifacts:
+        typer.echo("matched_artifacts:")
+        for item in report.matched_artifacts:
+            typer.echo(
+                f"- {item['record_id']} | app={item['app_name']} | "
+                f"lifecycle={item['lifecycle_status']} | tags={','.join(item['lifecycle_tags'])}"
+            )
+    if not report.apply_requested and report.matched_count:
+        typer.echo("dry_run_only=true")
+        typer.echo("next_step=rerun with --apply to export a backup bundle and prune these local records")
+    raise typer.Exit(code=0)
 
 
 @app.command("start-openclaw-gateway")
@@ -748,6 +921,54 @@ def import_expert_state(
     raise typer.Exit(code=0)
 
 
+@app.command("audit-migration-readiness")
+def audit_migration_readiness(
+    bundle_path: Path | None = typer.Option(
+        None,
+        help="Optional exported expert-state bundle to audit instead of the current local state.",
+    ),
+    as_json: bool = typer.Option(False, "--json", help="Print JSON instead of text."),
+) -> None:
+    settings = _settings()
+    report = _migration_readiness(settings).audit(bundle_path=bundle_path)
+    payload = report.to_mapping()
+
+    if as_json:
+        _echo_json(payload)
+        raise typer.Exit(code=0 if report.ready else 1)
+
+    _echo_migration_report_text(report)
+    raise typer.Exit(code=0 if report.ready else 1)
+
+
+@app.command("quarantine-migration-drifts")
+def quarantine_migration_drifts(
+    as_json: bool = typer.Option(False, "--json", help="Print JSON instead of text."),
+) -> None:
+    settings = _settings()
+    report, updated = _migration_readiness(settings).quarantine_local_dependency_drifts()
+    payload = {
+        "report": report.to_mapping(),
+        "updated_count": len(updated),
+        "updated_records": [item.to_mapping() for item in updated],
+    }
+
+    if as_json:
+        _echo_json(payload)
+        raise typer.Exit(code=0 if not updated else 1)
+
+    _echo_migration_report_text(report)
+    typer.echo(f"updated_count={len(updated)}")
+    if updated:
+        typer.echo("updated_records:")
+        for item in updated:
+            typer.echo(
+                f"- {item.app_name} | record_id={item.record_id} | "
+                f"lifecycle_status={item.lifecycle_status} | lifecycle_reason={item.lifecycle_reason}"
+            )
+    raise typer.Exit(code=0 if not updated else 1)
+
+
 @app.command("plan-task-route")
 def plan_task_route(
     task: str = typer.Option(..., help="High-level task description used for routing."),
@@ -868,7 +1089,20 @@ def run_expert_task(
     publish_workflow: bool = typer.Option(True, help="Publish newly built workflows so they can be reused later."),
     prefer_reuse: bool = typer.Option(True, help="Prefer already published reusable workflows when possible."),
     force_refresh_memory: bool = typer.Option(False, help="Refresh exploration memory before routing."),
-    reference_app_id: str = typer.Option("", help="Optional Dify app id used when refreshing real block configs."),
+    reference_app_id: str = typer.Option(
+        "",
+        help=(
+            "Optional Dify app id used when refreshing real block configs and snapshots. "
+            "It does not grant arbitrary in-place graph editing."
+        ),
+    ),
+    target_app_id: str = typer.Option(
+        "",
+        help=(
+            "Optional existing Dify workflow app id to sync in place. "
+            "Only bounded single-app blueprint builds support this."
+        ),
+    ),
     as_json: bool = typer.Option(False, "--json", help="Print JSON instead of text."),
 ) -> None:
     settings = _settings()
@@ -906,6 +1140,7 @@ def run_expert_task(
             prefer_reuse=prefer_reuse,
             force_refresh_memory=force_refresh_memory,
             reference_app_id=reference_app_id.strip() or None,
+            target_app_id=target_app_id.strip() or None,
         )
     )
     payload = {
@@ -931,6 +1166,7 @@ def run_expert_task(
         "workflow": None if result.workflow_result is None else _workflow_result_payload(result.workflow_result),
         "reused_artifact": None if result.reused_artifact is None else result.reused_artifact.to_mapping(),
         "registered_artifact": None if result.registered_artifact is None else result.registered_artifact.to_mapping(),
+        "execution_trace": _execution_trace_payload(result.execution_trace),
         "run_status": result.run_status,
         "run_outputs": result.run_outputs,
         "run_error": result.run_error,
@@ -960,6 +1196,41 @@ def list_expert_e2e_scenarios(
 
     for item in items:
         typer.echo(f"{item['scenario_id']} | {item['title']} | {', '.join(item['tags'])}")
+    raise typer.Exit(code=0)
+
+
+@app.command("show-upgrade-boundaries")
+def show_upgrade_boundaries(
+    as_json: bool = typer.Option(False, "--json", help="Print JSON instead of text."),
+) -> None:
+    contracts = _blueprint_constraints().list_contracts()
+    allowed_upgrades = [
+        {
+            "from_blueprint_id": contract.blueprint_id,
+            "to_blueprint_id": candidate_blueprint_id,
+        }
+        for contract in contracts
+        for candidate_blueprint_id in contract.fallback_blueprint_ids
+    ]
+    payload = {
+        "policy": [
+            "Tune parameters and prompts before changing the blueprint.",
+            "Automatic blueprint upgrades are one-hop only.",
+            "Automatic blueprint upgrades must be declared in the current blueprint contract.",
+            "Automatic blueprint upgrades must move to a strictly stronger auto-upgrade rank.",
+            "Automatic blueprint upgrades must stay within at least one compatible upgrade track.",
+            "A single execution may perform at most one automatic blueprint upgrade.",
+            "reference_app_id is discovery-only and does not authorize arbitrary in-place graph patching.",
+            "target_app_id only supports bounded sync into a single existing workflow app draft.",
+        ],
+        "contracts": [item.to_mapping() for item in contracts],
+        "allowed_automatic_upgrades": allowed_upgrades,
+    }
+    if as_json:
+        _echo_json(payload)
+        raise typer.Exit(code=0)
+
+    _echo_json(payload)
     raise typer.Exit(code=0)
 
 

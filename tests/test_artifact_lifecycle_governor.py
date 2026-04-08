@@ -83,3 +83,27 @@ def test_governor_quarantines_published_artifact_that_failed_certification() -> 
 
     assert updated.lifecycle_status == ARTIFACT_LIFECYCLE_QUARANTINED
     assert "published-certification-failed" in updated.lifecycle_tags
+
+
+def test_governor_preserves_migration_drift_quarantine() -> None:
+    artifact = WorkflowArtifactRecord(
+        record_id="migration-drift",
+        blueprint_id="knowledge-api-zh",
+        scenario="knowledge",
+        app_id="app-1",
+        app_name="Migration Drift Artifact",
+        mode="workflow",
+        validation_query="query",
+        published=True,
+        last_quality_score=0.93,
+        last_quality_gate_passed=True,
+        lifecycle_status=ARTIFACT_LIFECYCLE_QUARANTINED,
+        lifecycle_reason="Artifact failed migration readiness checks.",
+        lifecycle_tags=["migration-drift", "migration:missing_dataset"],
+    )
+
+    updated = ArtifactLifecycleGovernorService().apply(artifact)
+
+    assert updated.lifecycle_status == ARTIFACT_LIFECYCLE_QUARANTINED
+    assert updated.lifecycle_reason == "Artifact failed migration readiness checks."
+    assert "migration-drift" in updated.lifecycle_tags

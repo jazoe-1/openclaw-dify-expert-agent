@@ -12,6 +12,22 @@ The expert agent may rebuild or upgrade a workflow only inside explicit, bounded
 6. A single execution may perform at most one blueprint upgrade.
 7. If the task still needs more expansion after that point, create a new workflow intentionally instead of auto-growing the same lineage.
 
+## How To Inspect The Active Policy
+
+Use the CLI to inspect the current bounded-upgrade contracts:
+
+```powershell
+.venv\Scripts\ocde show-upgrade-boundaries --json
+```
+
+The `run-expert-task` command now also returns an `execution_trace` payload that shows:
+
+- the initial route decision
+- the final blueprint after tuning
+- whether a bounded blueprint upgrade happened
+- whether a reusable artifact was executed directly or only used as a rebuild template
+- whether `reference_app_id` was used only for discovery
+
 ## Why
 
 Without these rules, auto-tuning tends to create oversized workflows that are harder to validate, migrate, reuse, and debug.

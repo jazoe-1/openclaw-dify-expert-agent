@@ -97,3 +97,25 @@ def test_profiler_marks_uploaded_document_as_attached_without_forcing_retrieval(
 
     assert profile.knowledge_source_attached is True
     assert profile.requires_retrieval is False
+
+
+def test_profiler_treats_document_handover_plan_as_grounded_analysis_not_http_actuation() -> None:
+    profile = TaskFeasibilityProfilerService().profile(
+        request=ExpertTaskRequest(
+            task=(
+                "请基于附件文档，为项目接手人输出一份可直接执行的 Dify 集成方案。"
+                "必须写清最小状态契约、轮询规则和后端改造清单，不得引入文档未提及的新接口。"
+            ),
+            app_name="route",
+            document_text=(
+                "服务提供 intake/runs、runs/{run_id}、result 和 artifacts 接口，"
+                "并说明 updated_at、progress、event_cursor 的轮询锚点。"
+            ),
+        ),
+        exploration_memory=None,
+    )
+
+    assert profile.objective_type == "grounded_analysis"
+    assert profile.requires_external_service is False
+    assert profile.requires_side_effect_execution is False
+    assert profile.requires_grounding is True

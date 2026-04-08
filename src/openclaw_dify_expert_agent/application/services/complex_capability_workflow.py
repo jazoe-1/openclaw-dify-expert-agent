@@ -44,6 +44,7 @@ class ComplexCapabilityWorkflowService:
         sample_path: Path,
         validation_query: str,
         app_name: str,
+        target_app_id: str | None = None,
         description: str = "",
         publish_workflow: bool = False,
         external_service_url: str = "https://postman-echo.com/get",
@@ -75,6 +76,7 @@ class ComplexCapabilityWorkflowService:
             app_name=app_name,
             validation_query=validation_query,
             dataset_id=prepared.dataset_id,
+            target_app_id=target_app_id,
             retrieval_model=retrieval_model_override or prepared.retrieval_model,
             description=description,
             publish_workflow=publish_workflow,
@@ -113,6 +115,7 @@ class ComplexCapabilityWorkflowService:
         app_name: str,
         validation_query: str,
         dataset_id: str,
+        target_app_id: str | None = None,
         retrieval_model: dict[str, Any] | None = None,
         description: str = "",
         publish_workflow: bool = False,
@@ -210,6 +213,7 @@ class ComplexCapabilityWorkflowService:
                 fallback_to_published_on_failure=publish_workflow,
                 published_validation_user="ocde-complex-validator",
                 published_certification_required=bool(publish_workflow and published_certification_required),
+                target_app_id=target_app_id,
             )
         )
 
