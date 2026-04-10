@@ -17,6 +17,26 @@ class ToolResolution:
 
 
 class ToolDefinitionResolverService:
+    GENERIC_TOOL_INTENT_MARKERS: tuple[str, ...] = (
+        "tool",
+        "tools",
+        "mcp",
+        "plugin",
+        "builtin",
+        "invoke",
+        "call tool",
+        "use tool",
+        "use the tool",
+        "调用工具",
+        "使用工具",
+        "工具",
+        "插件",
+        "ocr",
+        "transcribe",
+        "speech to text",
+    )
+    PLAIN_ANALYSIS_FILE_KINDS: frozenset[str] = frozenset({"text", "document", "code", "spreadsheet"})
+
     def __init__(self, capability_surface: DifyCapabilitySurfaceService | None = None) -> None:
         self._capability_surface = capability_surface or DifyCapabilitySurfaceService()
 
@@ -75,6 +95,8 @@ class ToolDefinitionResolverService:
         ).lower()
         if not text:
             return ToolResolution(tool=None)
+        if not self._has_tool_intent(request=request, text=text):
+            return ToolResolution(tool=None)
 
         scored = sorted(
             ((self._score(text=text, request=request, tool=item), item) for item in tools),
@@ -90,6 +112,27 @@ class ToolDefinitionResolverService:
             confidence=min(1.0, round(score / 20.0, 4)),
             source="capability-surface",
         )
+
+    @classmethod
+    def _has_tool_intent(cls, *, request: ExpertTaskRequest, text: str) -> bool:
+        if any(
+            [
+                request.provider_id,
+                request.provider_type,
+                request.provider_name,
+                request.tool_name,
+                request.tool_label,
+                request.tool_description,
+            ]
+        ):
+            return True
+        if any(marker in text for marker in cls.GENERIC_TOOL_INTENT_MARKERS):
+            return True
+
+        runtime_kinds = {item for item in request.runtime_file_kinds() if item}
+        if not runtime_kinds:
+            return False
+        return not runtime_kinds <= cls.PLAIN_ANALYSIS_FILE_KINDS
 
     @staticmethod
     def _score(*, text: str, request: ExpertTaskRequest, tool: ToolCapability) -> float:

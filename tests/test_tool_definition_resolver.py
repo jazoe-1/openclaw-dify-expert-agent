@@ -52,3 +52,48 @@ def test_tool_definition_resolver_fills_custom_tool_from_capability_surface() ->
     assert resolved.provider_type == "mcp"
     assert resolved.tool_name == "ocr_extract"
     assert resolved.tool_label == "OCR Extract"
+
+
+def test_tool_definition_resolver_does_not_autofill_tool_for_plain_code_review() -> None:
+    surface = DifyCapabilitySurfaceService().build(
+        tools_by_kind={
+            "builtin": [
+                {
+                    "id": "code",
+                    "name": "Code",
+                    "type": "builtin",
+                    "tools": [
+                        {
+                            "name": "simple_code",
+                            "label": "Simple Code",
+                            "description": "Execute a simple code snippet",
+                            "parameters": {"code": {"type": "string"}},
+                        }
+                    ],
+                }
+            ]
+        },
+        datasource_plugins=[],
+        datasets=[],
+        block_types=["tool"],
+    )
+    memory = ExplorationMemory(
+        generated_at="now",
+        dify_base_url="http://localhost",
+        capability_surface=surface.to_mapping(),
+    )
+
+    request = ExpertTaskRequest(
+        task="Review the attached code file and explain the defects.",
+        validation_query="Summarize the risks and test hooks.",
+        app_name="code-review",
+        runtime_files=[RuntimeFileReference(path="C:/tmp/service.py", file_kind="code")],
+    )
+
+    resolved = ToolDefinitionResolverService().resolve_request(
+        request=request,
+        exploration_memory=memory,
+    )
+
+    assert resolved.provider_id is None
+    assert resolved.tool_name is None

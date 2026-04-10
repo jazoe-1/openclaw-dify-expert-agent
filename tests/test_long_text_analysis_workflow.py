@@ -5,6 +5,7 @@ from openclaw_dify_expert_agent.application.services.long_text_analysis_workflow
 )
 from openclaw_dify_expert_agent.domain.models import ProbeResult, ProbeStatus
 from openclaw_dify_expert_agent.infrastructure.dify.advanced_graphs import (
+    _long_text_chunking_code,
     build_long_text_analysis_workflow_graph,
 )
 
@@ -110,6 +111,26 @@ def test_long_text_analysis_graph_contains_bounded_reduction_stages() -> None:
     assert batch_iteration["data"]["output_selector"] == ["llm_batch_1", "text"]
     assert review_node["data"]["type"] == "llm"
     assert any(item["variable"] == "structured_output" for item in end_node["data"]["outputs"])
+
+
+def test_long_text_chunking_code_caps_chunk_count_below_dify_iteration_limit() -> None:
+    namespace: dict[str, object] = {}
+    exec(_long_text_chunking_code(chunk_size_chars=2200, overlap_chars=180), namespace)
+    main = namespace["main"]
+
+    document_text = "\n\n".join(
+        f"Section {index} " + ("A" * 4000)
+        for index in range(1, 46)
+    )
+    result = main(document_text, "Inspect the executor implementation.")
+
+    chunk_texts = result["chunk_texts"]
+    profile = result["document_profile"]
+
+    assert len(chunk_texts) <= 28
+    assert profile["chunk_count"] <= 28
+    assert profile["original_chunk_count"] >= profile["chunk_count"]
+    assert profile["chunk_limit"] == 28
 
 
 def test_long_text_analysis_workflow_builds_and_runs_with_validation_inputs() -> None:

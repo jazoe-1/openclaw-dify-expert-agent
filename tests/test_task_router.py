@@ -13,6 +13,7 @@ from openclaw_dify_expert_agent.domain.expert import (
 from openclaw_dify_expert_agent.domain.feasibility import TaskContractInference
 from openclaw_dify_expert_agent.domain.models import ProbeResult, ProbeStatus
 from openclaw_dify_expert_agent.domain.runtime_inputs import (
+    FILE_KIND_CODE,
     RUNTIME_FILE_MODE_DATASET_BOUND,
     RUNTIME_FILE_MODE_NORMALIZE_TO_TEXT,
     RuntimeFileReference,
@@ -736,6 +737,87 @@ def test_router_relaxes_retrieval_for_pure_document_source_handover_tasks() -> N
     assert route.blueprint_id == "long-text-analysis-zh"
     assert route.feasibility_profile is not None
     assert route.feasibility_profile.requires_retrieval is False
+
+
+def test_router_prefers_document_analysis_blueprint_when_http_is_only_a_supporting_check() -> None:
+    router = TaskRouterService()
+
+    route = router.route(
+        request=ExpertTaskRequest(
+            task="请基于附件代码做缺陷分析、给出修复方案和回归策略，并同时检查网关连通性。",
+            app_name="test",
+            validation_query="请输出问题定位、修复方案、验证结论和风险边界。",
+            document_text="def poll():\n    if status == 'done': return result\n    return None\n",
+            runtime_files=[RuntimeFileReference(path="executor.py", file_kind=FILE_KIND_CODE)],
+            service_url_template="http://127.0.0.1:18789/",
+        ),
+        blueprints=[
+            _blueprint(
+                "long-text-analysis-zh",
+                build_strategy="long-text-analysis",
+                route_keywords=["code", "analysis", "review"],
+                required_inputs=["document_source"],
+                required_capabilities=["iteration", "llm"],
+            ),
+            _blueprint(
+                "http-service-probe",
+                build_strategy="http-service",
+                route_keywords=["http", "api", "probe"],
+                required_inputs=["service_url_template"],
+                required_capabilities=["http-service", "llm"],
+            ),
+        ],
+        workflow_artifacts=[],
+        exploration_memory=None,
+    )
+
+    assert route.action == TASK_ROUTE_BUILD_BLUEPRINT
+    assert route.blueprint_id == "long-text-analysis-zh"
+
+
+def test_router_prefers_document_analysis_blueprint_for_code_like_document_text_with_http_check() -> None:
+    router = TaskRouterService()
+
+    route = router.route(
+        request=ExpertTaskRequest(
+            task="请分析这段真实代码为何会触发 chunk_texts 上限，并同时检查网关连通性。",
+            app_name="test",
+            validation_query="请输出问题定位、修复方案和回归策略。",
+            document_text=(
+                "def _long_text_chunking_code(chunk_size_chars, overlap_chars):\n"
+                "    MAX_CHUNKS = 28\n"
+                "    def _rebalance_chunks(chunks):\n"
+                "        return chunks\n"
+                "    return {\n"
+                "        'chunk_texts': chunks,\n"
+                "        'document_profile': profile,\n"
+                "    }\n"
+            )
+            * 25,
+            service_url_template="http://127.0.0.1:18789/",
+        ),
+        blueprints=[
+            _blueprint(
+                "long-text-analysis-zh",
+                build_strategy="long-text-analysis",
+                route_keywords=["code", "analysis", "review"],
+                required_inputs=["document_source"],
+                required_capabilities=["iteration", "llm"],
+            ),
+            _blueprint(
+                "http-service-probe",
+                build_strategy="http-service",
+                route_keywords=["http", "api", "probe"],
+                required_inputs=["service_url_template"],
+                required_capabilities=["http-service", "llm"],
+            ),
+        ],
+        workflow_artifacts=[],
+        exploration_memory=None,
+    )
+
+    assert route.action == TASK_ROUTE_BUILD_BLUEPRINT
+    assert route.blueprint_id == "long-text-analysis-zh"
 
 
 def test_router_reuses_dataset_bound_knowledge_artifact_for_new_uploaded_sample() -> None:

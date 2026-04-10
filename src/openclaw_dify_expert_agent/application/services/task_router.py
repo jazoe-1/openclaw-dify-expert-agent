@@ -16,6 +16,9 @@ from openclaw_dify_expert_agent.application.services.openclaw_task_contract_anal
 from openclaw_dify_expert_agent.application.services.task_feasibility_profiler import (
     TaskFeasibilityProfilerService,
 )
+from openclaw_dify_expert_agent.application.services.task_execution_planner import (
+    TaskExecutionPlannerService,
+)
 from openclaw_dify_expert_agent.application.services.weak_execution_contract import (
     WeakExecutionContractService,
 )
@@ -129,6 +132,22 @@ class TaskRouterService:
         "风险",
         "人工确认",
     )
+    CODE_ANALYSIS_MARKERS: tuple[str, ...] = (
+        "code review",
+        "source code",
+        "codebase",
+        "repository",
+        "repo",
+        "implementation",
+        "bug",
+        "patch",
+        "refactor",
+        "代码",
+        "源码",
+        "缺陷",
+        "补丁",
+        "重构",
+    )
     KNOWLEDGE_ROUTE_HINTS: tuple[str, ...] = (
         "knowledge",
         "dataset",
@@ -215,6 +234,7 @@ class TaskRouterService:
         self._capability_surface = DifyCapabilitySurfaceService()
         self._execution_contract = WeakExecutionContractService()
         self._artifact_governor = ArtifactLifecycleGovernorService()
+        self._execution_planner = TaskExecutionPlannerService()
 
     def route(
         self,
@@ -301,6 +321,10 @@ class TaskRouterService:
             profile=selection_profile,
             capability_surface=capability_surface,
         )
+        task_execution_plan = self._execution_planner.plan(
+            request=request,
+            feasibility_profile=selection_profile,
+        )
         base_confidence = 0.0 if plan is None else plan.confidence
         route_base = {
             "planning_source": planning_source,
@@ -311,6 +335,7 @@ class TaskRouterService:
             "feasibility_summary": selection_profile.summary_text(),
             "feasibility_warnings": selection_profile.warnings,
             "execution_contract_summary": execution_contract.summary,
+            "task_execution_plan": task_execution_plan,
         }
 
         if (
@@ -697,6 +722,14 @@ class TaskRouterService:
             preferred_document_blueprints = [*document_plan_blueprints, *long_text_fallbacks]
             if preferred_document_blueprints:
                 feasible_blueprints = preferred_document_blueprints
+        if self._prefers_document_analysis_primary_route(request=request, text=text):
+            document_primary_blueprints = [
+                item
+                for item in feasible_blueprints
+                if item.build_strategy in {"document-grounded-plan", "long-text-analysis"}
+            ]
+            if document_primary_blueprints:
+                feasible_blueprints = document_primary_blueprints
         if self._prefers_document_source_route(request=request, text=text):
             document_blueprints = [
                 item
@@ -898,6 +931,11 @@ class TaskRouterService:
                 score += 4.0
             else:
                 score -= 10.0
+        if self._prefers_document_analysis_primary_route(request=request, text=text):
+            if blueprint.build_strategy in {"document-grounded-plan", "long-text-analysis"}:
+                score += 10.0
+            elif blueprint.build_strategy in {"http-service", "tool"}:
+                score -= 8.0
         if blueprint.build_strategy in {"long-text-analysis", "document-grounded-plan"}:
             if request.document_text:
                 score += 6.0
@@ -1019,6 +1057,20 @@ class TaskRouterService:
                 feasibility_profile,
                 recommended_build_strategies=TaskRouterService._dedupe_sequence(
                     [*preferred_strategies, *cleaned_recommended_strategies]
+                ),
+            )
+        if TaskRouterService._prefers_document_analysis_primary_route(request=request, text=text):
+            cleaned_recommended_strategies = [
+                item
+                for item in feasibility_profile.recommended_build_strategies
+                if item not in {"http-service", "tool"}
+            ]
+            feasibility_profile = replace(
+                feasibility_profile,
+                requires_external_service=False,
+                requires_side_effect_execution=False,
+                recommended_build_strategies=TaskRouterService._dedupe_sequence(
+                    ["long-text-analysis", "document-grounded-plan", *cleaned_recommended_strategies]
                 ),
             )
         if not TaskRouterService._requires_explicit_iteration_nodes(text):
@@ -1246,6 +1298,33 @@ class TaskRouterService:
         has_document_marker = any(marker in lowered for marker in cls.DOCUMENT_SOURCE_MARKERS)
         has_analysis_marker = any(marker in lowered for marker in cls.DOCUMENT_ANALYSIS_MARKERS)
         return has_document_marker and (has_analysis_marker or cls._has_pure_document_source(request))
+
+    @classmethod
+    def _prefers_document_analysis_primary_route(cls, *, request: ExpertTaskRequest, text: str) -> bool:
+        if not request.has_document_source():
+            return False
+        if request.sample_path or request.dataset_id or (request.provider_id and request.tool_name):
+            return False
+        lowered = (text or "").lower()
+        if cls._mentions_knowledge_source_request(lowered):
+            return False
+        document_text = (request.document_text or "").strip()
+        has_analysis_marker = any(marker in lowered for marker in cls.DOCUMENT_ANALYSIS_MARKERS) or any(
+            marker in lowered for marker in cls.CODE_ANALYSIS_MARKERS
+        )
+        has_code_payload = any((item.file_kind or "").strip().lower() == "code" for item in request.runtime_files)
+        looks_like_code_text = bool(
+            re.search(r"(?m)^(?:def |class |import |from .+ import |return |if |for |while )", document_text)
+            or re.search(r"\b[A-Z_]{6,}\b", document_text)
+            or re.search(r"\b[a-z_]{3,}\(", document_text)
+        )
+        if has_code_payload:
+            return True
+        if looks_like_code_text:
+            return True
+        if len(document_text) >= 1200:
+            return True
+        return has_analysis_marker and len(document_text) >= 400
 
     @classmethod
     def _prefers_document_grounded_plan_route(cls, *, request: ExpertTaskRequest, text: str) -> bool:

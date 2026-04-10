@@ -78,6 +78,9 @@ from openclaw_dify_expert_agent.application.services.runtime_file_ingestion impo
     RuntimeFileIngestionService,
 )
 from openclaw_dify_expert_agent.application.services.task_router import TaskRouterService
+from openclaw_dify_expert_agent.application.services.task_planning_stress_suite import (
+    TaskPlanningStressSuiteService,
+)
 from openclaw_dify_expert_agent.application.services.test_workflow_cleanup import WorkflowCleanupService
 from openclaw_dify_expert_agent.application.services.tool_workflow import ToolWorkflowService
 from openclaw_dify_expert_agent.application.services.workflow_runtime_smoke import WorkflowRuntimeSmokeService
@@ -268,6 +271,19 @@ def _expert_e2e_validation(settings: Settings) -> ExpertE2EValidationService:
         healthcheck=_healthcheck(settings),
         executor=_expert_executor(settings),
         report_dir=settings.runtime_dir / "e2e-reports",
+    )
+
+
+def _task_planning_stress_suite(
+    settings: Settings,
+    *,
+    heuristic_only: bool = False,
+) -> TaskPlanningStressSuiteService:
+    return TaskPlanningStressSuiteService(
+        router=TaskRouterService() if heuristic_only else _task_router(),
+        blueprints=_blueprint_registry().list_blueprints(),
+        state=_expert_state(settings),
+        memory=_exploration_memory(settings),
     )
 
 
@@ -1028,6 +1044,7 @@ def plan_task_route(
         "planning_summary": route.planning_summary,
         "intent_tags": route.intent_tags,
         "strategy_hints": route.strategy_hints,
+        "task_execution_plan": None if route.task_execution_plan is None else route.task_execution_plan.to_mapping(),
         "feasibility_summary": route.feasibility_summary,
         "feasibility_warnings": route.feasibility_warnings,
         "feasibility_profile": None if route.feasibility_profile is None else route.feasibility_profile.to_mapping(),
@@ -1157,6 +1174,9 @@ def run_expert_task(
             "planning_summary": result.route.planning_summary,
             "intent_tags": result.route.intent_tags,
             "strategy_hints": result.route.strategy_hints,
+            "task_execution_plan": (
+                None if result.route.task_execution_plan is None else result.route.task_execution_plan.to_mapping()
+            ),
             "feasibility_summary": result.route.feasibility_summary,
             "feasibility_warnings": result.route.feasibility_warnings,
             "feasibility_profile": (
@@ -1197,6 +1217,48 @@ def list_expert_e2e_scenarios(
     for item in items:
         typer.echo(f"{item['scenario_id']} | {item['title']} | {', '.join(item['tags'])}")
     raise typer.Exit(code=0)
+
+
+@app.command("list-task-planning-stress-scenarios")
+def list_task_planning_stress_scenarios(
+    as_json: bool = typer.Option(False, "--json", help="Print JSON instead of text."),
+) -> None:
+    settings = _settings()
+    items = [item.to_mapping() for item in _task_planning_stress_suite(settings).list_scenarios()]
+    if as_json:
+        _echo_json(items)
+        raise typer.Exit(code=0)
+
+    for item in items:
+        typer.echo(f"{item['scenario_id']} | {item['title']}")
+    raise typer.Exit(code=0)
+
+
+@app.command("run-task-planning-stress-tests")
+def run_task_planning_stress_tests(
+    scenario_id: list[str] = typer.Option(
+        [],
+        "--scenario-id",
+        help="Repeat to select specific planning stress scenarios. Defaults to the full suite.",
+    ),
+    heuristic_only: bool = typer.Option(
+        False,
+        "--heuristic-only",
+        help="Use the local heuristic router only and skip real OpenClaw planning calls for faster stress runs.",
+    ),
+    as_json: bool = typer.Option(False, "--json", help="Print JSON instead of text."),
+) -> None:
+    settings = _settings()
+    report = _task_planning_stress_suite(settings, heuristic_only=heuristic_only).run(
+        scenario_ids=[item for item in scenario_id if str(item).strip()] or None,
+    )
+    payload = report.to_mapping()
+    if as_json:
+        _echo_json(payload)
+        raise typer.Exit(code=0 if report.success else 1)
+
+    _echo_json(payload)
+    raise typer.Exit(code=0 if report.success else 1)
 
 
 @app.command("show-upgrade-boundaries")

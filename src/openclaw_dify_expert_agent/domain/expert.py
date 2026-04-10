@@ -6,6 +6,7 @@ from typing import Any
 from openclaw_dify_expert_agent.domain.feasibility import TaskFeasibilityProfile
 from openclaw_dify_expert_agent.domain.quality import ExpertQualityEvaluation, WorkflowTuningAttempt
 from openclaw_dify_expert_agent.domain.runtime_inputs import RuntimeFileReference, WorkflowInputContract
+from openclaw_dify_expert_agent.domain.task_execution import TaskExecutionPlan, TaskExecutionRun
 from openclaw_dify_expert_agent.domain.workflow_spec import WorkflowSpecResult
 
 
@@ -378,6 +379,7 @@ class TaskRouteDecision:
     feasibility_summary: str = ""
     feasibility_warnings: list[str] = field(default_factory=list)
     execution_contract_summary: str = ""
+    task_execution_plan: TaskExecutionPlan | None = None
 
 
 @dataclass(slots=True)
@@ -398,6 +400,8 @@ class ExpertExecutionTrace:
     target_app_usage: str = "create_new_app"
     upgrade_summary: str = ""
     notes: list[str] = field(default_factory=list)
+    task_execution_plan: TaskExecutionPlan | None = None
+    task_execution_run: TaskExecutionRun | None = None
 
     def to_mapping(self) -> dict[str, Any]:
         return {
@@ -417,6 +421,8 @@ class ExpertExecutionTrace:
             "target_app_usage": self.target_app_usage,
             "upgrade_summary": self.upgrade_summary,
             "notes": self.notes,
+            "task_execution_plan": None if self.task_execution_plan is None else self.task_execution_plan.to_mapping(),
+            "task_execution_run": None if self.task_execution_run is None else self.task_execution_run.to_mapping(),
         }
 
 

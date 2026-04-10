@@ -29,6 +29,7 @@ from openclaw_dify_expert_agent.domain.runtime_inputs import (
     RuntimeFileReference,
     WorkflowInputContract,
 )
+from openclaw_dify_expert_agent.domain.task_execution import TaskExecutionPlan, TaskExecutionStage
 from openclaw_dify_expert_agent.domain.workflow import MinimalWorkflowResult
 from openclaw_dify_expert_agent.domain.workflow_spec import WorkflowSpecResult
 
@@ -518,6 +519,83 @@ def test_executor_can_upgrade_blueprint_during_auto_tuning() -> None:
     assert result.execution_trace.blueprint_lineage == ["knowledge-native-zh", "knowledge-api-zh"]
 
 
+def test_executor_skips_tuning_blueprint_that_introduces_missing_inputs() -> None:
+    long_text = CapabilityBlueprint(
+        blueprint_id="long-text-analysis-zh",
+        title="long text",
+        summary="long text",
+        scenario="long-text-analysis",
+        build_strategy="long-text-analysis",
+        required_inputs=["document_source"],
+        required_capabilities=["iteration", "llm"],
+    )
+    knowledge_api = CapabilityBlueprint(
+        blueprint_id="knowledge-api-zh",
+        title="knowledge api",
+        summary="knowledge",
+        scenario="knowledge-api",
+        build_strategy="knowledge-api",
+        required_inputs=["knowledge_source"],
+        required_capabilities=["knowledge-base", "http-service"],
+    )
+    route = TaskRouteDecision(
+        action=TASK_ROUTE_BUILD_BLUEPRINT,
+        reason="build",
+        blueprint_id="long-text-analysis-zh",
+        required_capabilities=["iteration", "llm"],
+        recommended_model_profile="balanced_text",
+        confidence=1.0,
+    )
+    executor = ExpertTaskExecutorService(
+        state=FakeState(),
+        memory=FakeMemoryService(),
+        blueprints=FakeBlueprintRegistry([long_text, knowledge_api]),
+        router=FakeRouter(route),
+        published_workflows=FakePublishedWorkflows(),
+        publisher=FakePublisher(),
+        evaluator=FakeEvaluator([_evaluation(passed=False, score=0.40)]),
+        tuner=FakeTuner(
+            [
+                WorkflowTuningPlan(
+                    strategy="upgrade_blueprint:knowledge-api-zh",
+                    reason="upgrade to a stronger blueprint",
+                    target_blueprint_id="knowledge-api-zh",
+                )
+            ]
+        ),
+        minimal_workflow=DummyService(),
+        http_workflow=DummyService(),
+        tool_workflow=DummyService(),
+        knowledge_validation=DummyService(),
+        complex_workflow=DummyService(),
+        advanced_nodes=DummyService(),
+        long_text_workflow=FakeLongTextWorkflow(),
+    )
+
+    result = executor.execute(
+        ExpertTaskRequest(
+            task="Review the supplied implementation and summarize the defects.",
+            app_name="long-text-review",
+            document_text="def poll_run(run_id):\n    return None\n",
+            publish_workflow=False,
+            auto_tune=True,
+            max_tuning_rounds=1,
+        )
+    )
+
+    assert result.run_status == "failed"
+    assert result.route.blueprint_id == "long-text-analysis-zh"
+    assert result.quality_gate_passed is False
+    assert len(result.tuning_attempts) == 1
+    assert result.tuning_attempts[0].target_blueprint_id == "knowledge-api-zh"
+    assert result.tuning_attempts[0].run_status == "skipped"
+    assert result.tuning_attempts[0].run_error is not None
+    assert "missing inputs" in result.tuning_attempts[0].run_error
+    assert result.execution_trace is not None
+    assert result.execution_trace.final_blueprint_id == "long-text-analysis-zh"
+    assert result.execution_trace.upgrade_applied is False
+
+
 def test_executor_blocks_infeasible_minimal_build_before_runtime() -> None:
     blueprint = CapabilityBlueprint(
         blueprint_id="minimal-chat-zh",
@@ -994,6 +1072,78 @@ def test_executor_rejects_target_app_for_advanced_suite() -> None:
     assert result.execution_trace is not None
     assert result.execution_trace.requested_target_app_id == "existing-app-1"
     assert result.execution_trace.target_app_usage == "requested_existing_app_not_reached"
+
+
+def test_executor_carries_route_task_execution_plan_into_trace() -> None:
+    blueprint = CapabilityBlueprint(
+        blueprint_id="minimal-chat-zh",
+        title="minimal",
+        summary="minimal",
+        scenario="minimal",
+        build_strategy="minimal",
+        required_capabilities=["llm"],
+    )
+    route = TaskRouteDecision(
+        action=TASK_ROUTE_BUILD_BLUEPRINT,
+        reason="build",
+        blueprint_id="minimal-chat-zh",
+        required_capabilities=["llm"],
+        recommended_model_profile="small_text",
+        confidence=1.0,
+        task_execution_plan=TaskExecutionPlan(
+            summary="先综合，再交付。",
+            execution_mode="multi_stage",
+            primary_stage_id="synthesize_solution",
+            stages=[
+                TaskExecutionStage(
+                    stage_id="synthesize_solution",
+                    title="Synthesize Solution",
+                    objective="Combine evidence into the final answer.",
+                ),
+                TaskExecutionStage(
+                    stage_id="deliver_result",
+                    title="Deliver Result",
+                    objective="Package the final answer.",
+                    depends_on=["synthesize_solution"],
+                ),
+            ],
+        ),
+    )
+    executor = ExpertTaskExecutorService(
+        state=FakeState(),
+        memory=FakeMemoryService(),
+        blueprints=FakeBlueprintRegistry([blueprint]),
+        router=FakeRouter(route),
+        published_workflows=FakePublishedWorkflows(),
+        publisher=FakePublisher(),
+        evaluator=FakeEvaluator([_evaluation(passed=True, score=0.92)]),
+        tuner=FakeTuner([]),
+        minimal_workflow=FakeMinimalWorkflow([_minimal_result(app_id="app-1", text="项目代号是 OCDE。")]),
+        http_workflow=DummyService(),
+        tool_workflow=DummyService(),
+        knowledge_validation=DummyService(),
+        complex_workflow=DummyService(),
+        advanced_nodes=DummyService(),
+    )
+
+    result = executor.execute(
+        ExpertTaskRequest(
+            task="请输出一个简短结论。",
+            app_name="minimal",
+            publish_workflow=False,
+        )
+    )
+
+    assert result.execution_trace is not None
+    assert result.execution_trace.task_execution_plan is not None
+    assert result.execution_trace.task_execution_plan.execution_mode == "multi_stage"
+    assert result.execution_trace.task_execution_plan.stages[0].stage_id == "synthesize_solution"
+    assert result.execution_trace.task_execution_run is not None
+    assert result.execution_trace.task_execution_run.status == "succeeded"
+    assert result.run_outputs["task_execution"]["status"] == "succeeded"
+    stage_records = result.run_outputs["task_execution"]["stage_records"]
+    assert stage_records[0]["details"]["execution_binding"]["execution_mode"] == "primary_workflow"
+    assert stage_records[0]["details"]["execution_binding"]["selected_blueprint_id"] == "minimal-chat-zh"
 
 
 def test_combine_suite_result_produces_clean_advanced_node_summary() -> None:

@@ -52,6 +52,9 @@ from openclaw_dify_expert_agent.application.services.task_router import TaskRout
 from openclaw_dify_expert_agent.application.services.task_feasibility_profiler import (
     TaskFeasibilityProfilerService,
 )
+from openclaw_dify_expert_agent.application.services.task_stage_orchestrator import (
+    TaskStageOrchestratorService,
+)
 from openclaw_dify_expert_agent.application.services.tool_definition_resolver import (
     ToolDefinitionResolverService,
 )
@@ -85,6 +88,7 @@ from openclaw_dify_expert_agent.domain.runtime_inputs import (
     RUNTIME_FILE_MODE_NORMALIZE_TO_TEXT,
     WorkflowInputContract,
 )
+from openclaw_dify_expert_agent.domain.task_execution import TaskExecutionRun
 from openclaw_dify_expert_agent.domain.workflow import (
     DEFAULT_MINIMAL_SYSTEM_PROMPT,
     MinimalWorkflowRequest,
@@ -118,6 +122,7 @@ class ExpertTaskExecutorService:
         artifact_governor: ArtifactLifecycleGovernorService | None = None,
         observability: ExecutionObservabilityService | None = None,
         compiler: WorkflowGraphCompilerService | None = None,
+        stage_orchestrator: TaskStageOrchestratorService | None = None,
     ) -> None:
         self._state = state
         self._memory = memory
@@ -141,6 +146,7 @@ class ExpertTaskExecutorService:
         self._artifact_governor = artifact_governor or ArtifactLifecycleGovernorService()
         self._observability = observability
         self._compiler = compiler or WorkflowGraphCompilerService()
+        self._stage_orchestrator = stage_orchestrator or TaskStageOrchestratorService()
 
     def execute(self, request: ExpertTaskRequest) -> ExpertTaskResult:
         memory = self._memory.load()
@@ -178,6 +184,9 @@ class ExpertTaskExecutorService:
                 "planning_source": route.planning_source,
                 "execution_contract_summary": route.execution_contract_summary,
                 "feasibility_summary": route.feasibility_summary,
+                "task_execution_plan": (
+                    None if route.task_execution_plan is None else route.task_execution_plan.to_mapping()
+                ),
             },
         )
 
@@ -468,6 +477,21 @@ class ExpertTaskExecutorService:
         current_request = replace(request, publish_workflow=False)
         current_blueprint = blueprint
         current_route = route
+        execution_run = self._stage_orchestrator.prepare(
+            request=current_request,
+            route=current_route,
+            exploration_memory=exploration_memory,
+            available_blueprints=available_blueprints,
+        )
+        if execution_run is not None:
+            self._record_event(
+                event_type="expert.task_execution.prepared",
+                payload={
+                    "app_name": current_request.app_name,
+                    "blueprint_id": current_blueprint.blueprint_id,
+                    "task_execution_run": execution_run.to_mapping(),
+                },
+            )
         build = self._build_from_blueprint(
             request=current_request,
             blueprint=current_blueprint,
@@ -475,6 +499,10 @@ class ExpertTaskExecutorService:
         )
         guard_error = build.get("guard_error")
         if guard_error:
+            execution_run = self._stage_orchestrator.mark_build_failed(
+                execution_run=execution_run,
+                error=guard_error,
+            )
             return self._with_execution_trace(
                 result=ExpertTaskResult(
                     route=current_route,
@@ -490,13 +518,25 @@ class ExpertTaskExecutorService:
                 initial_route=trace_initial_route,
                 final_route=current_route,
                 template_artifact_record_id=template_artifact_record_id,
+                task_execution_run=execution_run,
             )
+        execution_run = self._stage_orchestrator.enrich_workflow_result(
+            execution_run=execution_run,
+            request=current_request,
+            route=current_route,
+            workflow_result=build["result"],
+        )
         evaluation = self._evaluator.evaluate(
             request=current_request,
             route=current_route,
             blueprint=current_blueprint,
             workflow_result=build["result"],
             evaluation_mode="build",
+        )
+        execution_run = self._stage_orchestrator.apply_quality_evaluation(
+            execution_run=execution_run,
+            workflow_result=build["result"],
+            evaluation=evaluation,
         )
         tuning_attempts: list[WorkflowTuningAttempt] = []
 
@@ -530,6 +570,7 @@ class ExpertTaskExecutorService:
             )
             next_blueprint = current_blueprint
             next_route = current_route
+            next_request = replace(current_request, **plan.request_overrides)
             if plan.target_blueprint_id and plan.target_blueprint_id != current_blueprint.blueprint_id:
                 candidate = self._find_blueprint(plan.target_blueprint_id, available_blueprints)
                 if candidate is None:
@@ -563,7 +604,30 @@ class ExpertTaskExecutorService:
                         initial_route=trace_initial_route,
                         final_route=current_route,
                         template_artifact_record_id=template_artifact_record_id,
+                        task_execution_run=execution_run,
                     )
+                missing_inputs = self._missing_blueprint_inputs(
+                    blueprint=candidate,
+                    request=next_request,
+                )
+                if missing_inputs:
+                    tuning_attempts.append(
+                        WorkflowTuningAttempt(
+                            round_index=len(tuning_attempts) + 1,
+                            strategy=plan.strategy,
+                            reason=plan.reason,
+                            request_overrides=plan.request_overrides,
+                            target_blueprint_id=plan.target_blueprint_id,
+                            planner_source=plan.planner_source,
+                            run_status="skipped",
+                            run_error=(
+                                f"Requested tuning blueprint {plan.target_blueprint_id} introduces missing inputs: "
+                                f"{', '.join(missing_inputs)}"
+                            ),
+                            evaluation=evaluation,
+                        )
+                    )
+                    break
                 next_blueprint = candidate
                 next_route = replace(
                     current_route,
@@ -572,9 +636,15 @@ class ExpertTaskExecutorService:
                     recommended_model_profile=current_request.model_profile.strip()
                     or current_route.recommended_model_profile,
                 )
-            current_request = replace(current_request, **plan.request_overrides)
+            current_request = next_request
             current_blueprint = next_blueprint
             current_route = next_route
+            execution_run = self._stage_orchestrator.prepare(
+                request=current_request,
+                route=current_route,
+                exploration_memory=exploration_memory,
+                available_blueprints=available_blueprints,
+            )
             build = self._build_from_blueprint(
                 request=current_request,
                 blueprint=current_blueprint,
@@ -582,6 +652,10 @@ class ExpertTaskExecutorService:
             )
             guard_error = build.get("guard_error")
             if guard_error:
+                execution_run = self._stage_orchestrator.mark_build_failed(
+                    execution_run=execution_run,
+                    error=guard_error,
+                )
                 tuning_attempts.append(
                     WorkflowTuningAttempt(
                         round_index=len(tuning_attempts) + 1,
@@ -612,13 +686,25 @@ class ExpertTaskExecutorService:
                     initial_route=trace_initial_route,
                     final_route=current_route,
                     template_artifact_record_id=template_artifact_record_id,
+                    task_execution_run=execution_run,
                 )
+            execution_run = self._stage_orchestrator.enrich_workflow_result(
+                execution_run=execution_run,
+                request=current_request,
+                route=current_route,
+                workflow_result=build["result"],
+            )
             evaluation = self._evaluator.evaluate(
                 request=current_request,
                 route=current_route,
                 blueprint=current_blueprint,
                 workflow_result=build["result"],
                 evaluation_mode="build",
+            )
+            execution_run = self._stage_orchestrator.apply_quality_evaluation(
+                execution_run=execution_run,
+                workflow_result=build["result"],
+                evaluation=evaluation,
             )
             tuning_attempts.append(
                 WorkflowTuningAttempt(
@@ -662,6 +748,7 @@ class ExpertTaskExecutorService:
                 initial_route=trace_initial_route,
                 final_route=current_route,
                 template_artifact_record_id=template_artifact_record_id,
+                task_execution_run=execution_run,
             )
 
         if request.publish_workflow:
@@ -691,6 +778,7 @@ class ExpertTaskExecutorService:
                     initial_route=trace_initial_route,
                     final_route=current_route,
                     template_artifact_record_id=template_artifact_record_id,
+                    task_execution_run=execution_run,
                 )
 
         registered = None
@@ -733,6 +821,7 @@ class ExpertTaskExecutorService:
                 "quality_passed": evaluation.passed,
                 "tuning_attempt_count": len(tuning_attempts),
                 "registered_artifact_id": None if registered is None else registered.record_id,
+                "task_execution_run_status": None if execution_run is None else execution_run.status,
             },
         )
         return self._with_execution_trace(
@@ -741,6 +830,7 @@ class ExpertTaskExecutorService:
             initial_route=trace_initial_route,
             final_route=current_route,
             template_artifact_record_id=template_artifact_record_id,
+            task_execution_run=execution_run,
         )
 
     def _build_from_blueprint(
@@ -1177,6 +1267,7 @@ class ExpertTaskExecutorService:
         initial_route: TaskRouteDecision | None = None,
         final_route: TaskRouteDecision | None = None,
         template_artifact_record_id: str | None = None,
+        task_execution_run: TaskExecutionRun | None = None,
     ) -> ExpertTaskResult:
         normalized_initial_route = initial_route or result.route
         normalized_final_route = final_route or result.route
@@ -1188,6 +1279,7 @@ class ExpertTaskExecutorService:
             tuning_attempts=result.tuning_attempts,
             reused_artifact=result.reused_artifact,
             template_artifact_record_id=template_artifact_record_id,
+            task_execution_run=task_execution_run,
         )
         return result
 
@@ -1201,6 +1293,7 @@ class ExpertTaskExecutorService:
         tuning_attempts: list[WorkflowTuningAttempt],
         reused_artifact: WorkflowArtifactRecord | None,
         template_artifact_record_id: str | None,
+        task_execution_run: TaskExecutionRun | None = None,
     ) -> ExpertExecutionTrace:
         blueprint_lineage = self._blueprint_lineage(
             initial_route=initial_route,
@@ -1290,6 +1383,8 @@ class ExpertTaskExecutorService:
             target_app_usage=target_app_usage,
             upgrade_summary=upgrade_summary,
             notes=notes,
+            task_execution_plan=final_route.task_execution_plan,
+            task_execution_run=task_execution_run,
         )
 
     @staticmethod
@@ -1308,9 +1403,23 @@ class ExpertTaskExecutorService:
 
         append_blueprint(initial_route.blueprint_id)
         for item in tuning_attempts:
-            append_blueprint(item.target_blueprint_id)
+            if ExpertTaskExecutorService._tuning_attempt_applied(item):
+                append_blueprint(item.target_blueprint_id)
         append_blueprint(final_route.blueprint_id)
         return lineage
+
+    @staticmethod
+    def _tuning_attempt_applied(item: WorkflowTuningAttempt) -> bool:
+        if not item.target_blueprint_id:
+            return False
+        if (item.run_status or "").strip().lower() == "skipped":
+            return False
+        error = (item.run_error or "").strip().lower()
+        if "tuning blueprint" in error and "was not found" in error:
+            return False
+        if "introduces missing inputs" in error:
+            return False
+        return True
 
     @staticmethod
     def _execution_mode(
