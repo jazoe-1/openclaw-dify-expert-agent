@@ -94,3 +94,69 @@ def test_openclaw_task_contract_prompt_includes_workspace_summary() -> None:
     assert '"block_types":[' in prompt
     assert '"service_url_template":"https://example.com/{{query}}"' in prompt
     assert '"tool_highlights"' in prompt
+
+
+def test_openclaw_task_contract_prompt_distinguishes_pure_document_source() -> None:
+    service = OpenClawTaskContractAnalyzerService(FakeOpenClawClient())
+
+    prompt = service._build_prompt(
+        request=ExpertTaskRequest(
+            task="请基于附件文档输出交接与轮询方案。",
+            app_name="contract",
+            document_text="文档正文",
+        ),
+        exploration_memory=None,
+    )
+
+    assert '"has_pure_document_source":true' in prompt
+    assert '"document_source_mode":"pure_document_source"' in prompt
+    assert "do not set `requires_retrieval=true`" in prompt
+
+
+def test_openclaw_task_contract_analyzer_recovers_from_json_like_payload() -> None:
+    service = OpenClawTaskContractAnalyzerService(FakeOpenClawClient())
+
+    contract = service._parse_contract(
+        """
+        Analysis draft:
+        ```json
+        {
+          "summary": "The task must stay "document_source" grounded and should not call retrieval.",
+          "objective_type": "plan_generation",
+          "risk_level": "medium",
+          "workload_scale": "medium",
+          "batch_size_hint": 1,
+          "requires_chunking": false,
+          "requires_retrieval": false,
+          "requires_iteration": false,
+          "requires_external_service": false,
+          "requires_tooling": false,
+          "requires_grounding": true,
+          "requires_verification": false,
+          "requires_structured_output": true,
+          "requires_side_effect_execution": false,
+          "pure_llm_path_allowed": false,
+          "small_model_direct_answer_allowed": false,
+          "safe_direct_model_profile": "balanced_text",
+          "recommended_build_strategies": ["document-grounded-plan", "long-text-analysis"],
+          "forbidden_build_strategies": ["knowledge-native", "knowledge-api"],
+          "intent_markers": ["document-source", "handover-plan"],
+          "warnings": ["Keep the answer anchored to the uploaded file."],
+          "reasoning": [
+            "The task explicitly says "strictly follow" the attached document.",
+            "The user does not provide any dataset binding."
+          ],
+          "confidence": 0.91
+        }
+        ```
+        """
+    )
+
+    assert contract is not None
+    assert contract.summary == 'The task must stay "document_source" grounded and should not call retrieval.'
+    assert contract.requires_retrieval is False
+    assert contract.requires_grounding is True
+    assert contract.requires_structured_output is True
+    assert contract.recommended_build_strategies == ["document-grounded-plan", "long-text-analysis"]
+    assert contract.forbidden_build_strategies == ["knowledge-native", "knowledge-api"]
+    assert contract.reasoning[0] == 'The task explicitly says "strictly follow" the attached document.'

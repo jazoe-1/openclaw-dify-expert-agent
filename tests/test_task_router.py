@@ -172,6 +172,25 @@ class FakeDocumentRetrievalContractAnalyzer:
         )
 
 
+class FakeMisclassifiedDocumentPlanner:
+    def plan(self, **_: object):
+        return (
+            ProbeResult(name="openclaw.route_planner", status=ProbeStatus.OK, detail="ok"),
+            ExplorationStrategyPlan(
+                summary="优先复用 knowledge-native-zh 工作流处理这份文档。",
+                preferred_blueprint_id="knowledge-native-zh",
+                preferred_build_strategy="knowledge-native",
+                should_reuse_existing=True,
+                required_inputs=["knowledge_source"],
+                required_capabilities=["knowledge-base"],
+                intent_tags=["migration-plan", "evidence-trace"],
+                strategy_hints=["复用 knowledge-native-zh 工作流", "需要知识库检索"],
+                recommended_model_profile=MODEL_PROFILE_BALANCED_TEXT,
+                confidence=0.87,
+            ),
+        )
+
+
 class FakeAdvancedNodeContractAnalyzer:
     def infer(self, **_: object):
         return (
@@ -379,7 +398,65 @@ def test_router_prefers_document_grounded_plan_for_attached_migration_plan_docum
 
     assert route.action == TASK_ROUTE_BUILD_BLUEPRINT
     assert route.blueprint_id == "document-grounded-plan-zh"
-    assert route.planning_source == "openclaw"
+    assert route.planning_source == "hybrid"
+
+
+def test_router_normalizes_misclassified_openclaw_plan_for_pure_document_source_tasks() -> None:
+    router = TaskRouterService(planner=FakeMisclassifiedDocumentPlanner())
+
+    route = router.route(
+        request=ExpertTaskRequest(
+            task=(
+                "请基于附件文档，为项目接手人与实施工程师输出一份可直接执行的交接与日志驱动轮询方案。"
+                "必须严格按项目边界与职责、最小状态契约、Dify 工作流设计、轮询退出规则、后端改造清单、风险与边界输出。"
+            ),
+            app_name="test",
+            document_text="文档说明了 intake/runs、runs/{run_id}、updated_at、event_cursor 等接口与轮询字段。",
+            runtime_files=[RuntimeFileReference(path=r"F:\tmp\项目交接与日志驱动轮询方案.md")],
+        ),
+        blueprints=[
+            _blueprint(
+                "document-grounded-plan-zh",
+                build_strategy="document-grounded-plan",
+                route_keywords=["handover", "integration plan", "runbook"],
+                required_inputs=["document_source"],
+                required_capabilities=["iteration", "llm"],
+            ),
+            _blueprint(
+                "long-text-analysis-zh",
+                build_strategy="long-text-analysis",
+                route_keywords=["长文本", "文档分析"],
+                required_inputs=["document_source"],
+                required_capabilities=["iteration", "llm"],
+            ),
+            _blueprint(
+                "knowledge-native-zh",
+                build_strategy="knowledge-native",
+                route_keywords=["知识库", "检索"],
+                required_inputs=["knowledge_source"],
+                required_capabilities=["knowledge-base"],
+            ),
+        ],
+        workflow_artifacts=[],
+        exploration_memory=None,
+    )
+
+    assert route.action == TASK_ROUTE_BUILD_BLUEPRINT
+    assert route.blueprint_id == "document-grounded-plan-zh"
+    assert route.planning_source == "hybrid"
+    assert "document_source" in route.planning_summary
+    assert route.strategy_hints
+    assert any("document_source" in item for item in route.strategy_hints)
+    assert all("knowledge-native" not in item for item in route.strategy_hints)
+
+
+def test_router_ignores_negated_knowledge_request_markers() -> None:
+    text = (
+        "\u8bf7\u4e25\u683c\u57fa\u4e8e\u9644\u4ef6\u6587\u6863\u8f93\u51fa\u4ea4\u63a5\u65b9\u6848\uff0c"
+        "\u4e0d\u8981\u628a\u4e0a\u4f20\u6587\u6863\u5f53\u6210\u77e5\u8bc6\u5e93\u68c0\u7d22\u4efb\u52a1\u3002"
+    ).lower()
+
+    assert TaskRouterService._mentions_knowledge_source_request(text) is False
 
 
 def test_router_reuses_document_text_artifact_after_file_normalization() -> None:

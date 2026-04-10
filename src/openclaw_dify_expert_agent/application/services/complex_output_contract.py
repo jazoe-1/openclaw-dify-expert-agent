@@ -4,6 +4,7 @@ from dataclasses import dataclass
 
 from openclaw_dify_expert_agent.application.services.prompt_utils import merge_prompt_suffix
 from openclaw_dify_expert_agent.domain.feasibility import TaskFeasibilityProfile
+from openclaw_dify_expert_agent.domain.response_sections import normalize_response_sections
 
 COMPLEX_OUTPUT_CONTRACT_VERSION = "complex-capability-zh-v3"
 DEFAULT_COMPLEX_RESPONSE_SECTIONS = ("结论", "证据", "运行检查", "风险与下一步")
@@ -24,17 +25,7 @@ def default_complex_response_sections() -> list[str]:
 
 
 def normalize_complex_response_sections(response_sections: list[str] | None) -> list[str]:
-    normalized: list[str] = []
-    seen: set[str] = set()
-    for item in response_sections or []:
-        section = str(item or "").strip()
-        if not section or section in seen:
-            continue
-        seen.add(section)
-        normalized.append(section)
-        if len(normalized) >= 6:
-            break
-    return normalized
+    return normalize_response_sections(response_sections)[:6]
 
 
 def build_complex_capability_output_contract(

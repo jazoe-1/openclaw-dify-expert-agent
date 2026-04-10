@@ -18,6 +18,10 @@ from openclaw_dify_expert_agent.domain.quality import (
     QualityFailureAttribution,
     QualitySignal,
 )
+from openclaw_dify_expert_agent.domain.response_sections import (
+    extract_explicit_response_sections,
+    normalize_response_sections,
+)
 from openclaw_dify_expert_agent.domain.workflow_spec import WorkflowSpecResult
 from openclaw_dify_expert_agent.infrastructure.openclaw.client import OpenClawClient
 
@@ -382,8 +386,9 @@ class ExpertQualityEvaluatorService:
     def _task_alignment_signal(self, request: ExpertTaskRequest, output_text: str) -> QualitySignal:
         normalized_output = output_text.lower()
         compact_output = self._normalize_keyword_text(output_text)
+        requested_sections = self._requested_sections(request)
         keywords = self._extract_keywords(f"{request.task}\n{request.validation_query}")
-        matched = [
+        matched_keywords = [
             item
             for item in keywords
             if self._keyword_matches_output(
@@ -392,22 +397,37 @@ class ExpertQualityEvaluatorService:
                 compact_output=compact_output,
             )
         ]
+        matched_sections = self._matched_requested_sections(
+            section_names=requested_sections,
+            normalized_output=normalized_output,
+            compact_output=compact_output,
+        )
         refusal = any(marker in normalized_output for marker in self.REFUSAL_MARKERS)
         symbolic_short_answer = bool(output_text.strip()) and len(output_text.strip()) <= 24
-        coverage = 0.0 if not keywords else (len(matched) / len(keywords))
+        coverage_candidates: list[float] = []
+        if keywords:
+            coverage_candidates.append(len(matched_keywords) / len(keywords))
+        if requested_sections:
+            coverage_candidates.append(len(matched_sections) / len(requested_sections))
+        coverage = max(coverage_candidates) if coverage_candidates else 0.0
 
         if refusal and coverage < 0.2 and not symbolic_short_answer:
             score = 0.0
             passed = False
             detail = "输出包含明显的拒答或信息不足表达。"
-        elif not keywords:
+        elif not keywords and not requested_sections:
             score = 1.0 if output_text.strip() else 0.0
             passed = bool(output_text.strip())
             detail = "未提取到稳定关键词，按是否有实际输出评估。"
         else:
             score = max(coverage, 0.8 if symbolic_short_answer and output_text.strip() else 0.0)
             passed = coverage >= 0.2 or (symbolic_short_answer and bool(output_text.strip()))
-            detail = f"关键词覆盖 {len(matched)}/{len(keywords)}。"
+            detail = (
+                f"任务关键词覆盖 {len(matched_keywords)}/{len(keywords)}，"
+                f"显式章节覆盖 {len(matched_sections)}/{len(requested_sections)}。"
+                if requested_sections
+                else f"关键词覆盖 {len(matched_keywords)}/{len(keywords)}。"
+            )
 
         return QualitySignal(
             name="task_alignment",
@@ -415,7 +435,12 @@ class ExpertQualityEvaluatorService:
             weight=0.15,
             passed=passed,
             detail=detail,
-            metadata={"keywords": keywords, "matched_keywords": matched},
+            metadata={
+                "keywords": keywords,
+                "matched_keywords": matched_keywords,
+                "requested_sections": requested_sections,
+                "matched_sections": matched_sections,
+            },
         )
 
     def _complex_capability_signal(
@@ -479,8 +504,26 @@ class ExpertQualityEvaluatorService:
         output_text: str,
     ) -> QualitySignal:
         strategy = "" if blueprint is None else blueprint.build_strategy
+        requested_sections = self._requested_sections(request)
+        if requested_sections:
+            matched = self._matched_requested_sections(
+                section_names=requested_sections,
+                normalized_output=output_text.lower(),
+                compact_output=self._normalize_keyword_text(output_text),
+            )
+            score = len(matched) / len(requested_sections)
+            passed = len(matched) == len(requested_sections)
+            return QualitySignal(
+                name="scenario_alignment",
+                score=score,
+                weight=0.20,
+                passed=passed,
+                detail=f"显式章节命中 {len(matched)}/{len(requested_sections)}。",
+                metadata={"expected_sections": requested_sections, "matched_sections": matched},
+            )
+
         if strategy == "complex":
-            expected_sections = request.response_sections or default_complex_response_sections()
+            expected_sections = default_complex_response_sections()
             matched = [item for item in expected_sections if item in output_text]
             score = len(matched) / len(expected_sections)
             passed = len(matched) == len(expected_sections)
@@ -799,9 +842,7 @@ class ExpertQualityEvaluatorService:
             required_names.append("language_alignment")
 
         strategy = "" if blueprint is None else blueprint.build_strategy
-        if strategy == "advanced-suite":
-            required_names.append("scenario_alignment")
-        if strategy == "complex" and request.response_sections:
+        if self._requested_sections(request) or strategy == "advanced-suite":
             required_names.append("scenario_alignment")
 
         profile = route.feasibility_profile
@@ -1638,6 +1679,29 @@ class ExpertQualityEvaluatorService:
         for fragment in self.KEYWORD_NOISE_FRAGMENTS:
             compact = compact.replace(fragment, "")
         return compact
+
+    def _requested_sections(self, request: ExpertTaskRequest) -> list[str]:
+        explicit_sections = normalize_response_sections(request.response_sections)
+        if explicit_sections:
+            return explicit_sections[:8]
+        return extract_explicit_response_sections(f"{request.task}\n{request.validation_query}")
+
+    def _matched_requested_sections(
+        self,
+        *,
+        section_names: list[str],
+        normalized_output: str,
+        compact_output: str,
+    ) -> list[str]:
+        return [
+            section
+            for section in section_names
+            if self._keyword_matches_output(
+                keyword=section,
+                normalized_output=normalized_output,
+                compact_output=compact_output,
+            )
+        ]
 
     @staticmethod
     def _matched_markers(output_text: str, lowered_text: str, markers: list[str]) -> list[str]:

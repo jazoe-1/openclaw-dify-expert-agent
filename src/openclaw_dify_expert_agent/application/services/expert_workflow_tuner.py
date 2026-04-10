@@ -3,6 +3,7 @@ from __future__ import annotations
 from openclaw_dify_expert_agent.application.services.complex_output_contract import (
     default_complex_response_sections,
 )
+from openclaw_dify_expert_agent.domain.response_sections import normalize_response_sections
 from openclaw_dify_expert_agent.application.services.blueprint_constraint_registry import (
     BlueprintConstraintRegistryService,
 )
@@ -717,7 +718,7 @@ class ExpertWorkflowTunerService:
 
         response_sections = overrides.get("response_sections")
         if isinstance(response_sections, list):
-            sections = [str(item).strip() for item in response_sections if str(item).strip()]
+            sections = normalize_response_sections(response_sections)
             if sections:
                 sanitized["response_sections"] = sections[:6]
 

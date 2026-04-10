@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from dataclasses import replace
+import re
 
 from openclaw_dify_expert_agent.application.services.artifact_lifecycle_governor import (
     ArtifactLifecycleGovernorService,
@@ -138,6 +139,12 @@ class TaskRouterService:
         "数据集",
         "检索",
         "召回",
+    )
+    KNOWLEDGE_NEGATION_PATTERNS: tuple[str, ...] = (
+        r"(?:不要|不要把|不应|不能|无需|不用|禁止|避免).{0,24}(?:知识库|检索|dataset|knowledge|retrieval|rag)",
+        r"(?:知识库|检索|dataset|knowledge|retrieval|rag).{0,16}(?:任务|模式|路径|流程)?(?:不应|不能|无需|不用|禁止)",
+        r"(?:不要|不要把|avoid|do not|don't|not).{0,24}(?:knowledge|retrieval|dataset|rag)",
+        r"(?:not a|without).{0,16}(?:knowledge|retrieval|dataset|rag)",
     )
     MIGRATION_PLAN_SECTIONS: tuple[str, ...] = (
         "前置检查",
@@ -417,8 +424,199 @@ class TaskRouterService:
                 if warning not in feasibility_profile.warnings:
                     feasibility_profile.warnings.append(warning)
                 return None, ROUTE_PLANNING_HYBRID
-            return plan, ROUTE_PLANNING_OPENCLAW
+            return self._normalize_openclaw_plan(
+                request=request,
+                plan=plan,
+                blueprints=blueprints,
+                feasibility_profile=feasibility_profile,
+            )
         return None, ROUTE_PLANNING_HYBRID
+
+    def _normalize_openclaw_plan(
+        self,
+        *,
+        request: ExpertTaskRequest,
+        plan: ExplorationStrategyPlan,
+        blueprints: list[CapabilityBlueprint],
+        feasibility_profile,
+    ) -> tuple[ExplorationStrategyPlan, str]:
+        text = self._normalized_text(request)
+        normalized_plan = plan
+        if self._has_pure_document_source(request) and self._prefers_document_source_route(request=request, text=text):
+            normalized_plan = self._normalize_pure_document_source_plan(
+                request=request,
+                text=text,
+                plan=normalized_plan,
+                blueprints=blueprints,
+                feasibility_profile=feasibility_profile,
+            )
+        if normalized_plan == plan:
+            return normalized_plan, ROUTE_PLANNING_OPENCLAW
+        warning = (
+            "OpenClaw route planner preferred a knowledge/external path for a pure document-source task; "
+            "the router normalized the plan to the local document-source strategy."
+        )
+        if warning not in feasibility_profile.warnings:
+            feasibility_profile.warnings.append(warning)
+        return normalized_plan, ROUTE_PLANNING_HYBRID
+
+    def _normalize_pure_document_source_plan(
+        self,
+        *,
+        request: ExpertTaskRequest,
+        text: str,
+        plan: ExplorationStrategyPlan,
+        blueprints: list[CapabilityBlueprint],
+        feasibility_profile,
+    ) -> ExplorationStrategyPlan:
+        if self._mentions_knowledge_source_request(text):
+            return plan
+        if not self._plan_conflicts_with_pure_document_source(
+            plan=plan,
+            request=request,
+            text=text,
+            feasibility_profile=feasibility_profile,
+        ):
+            return plan
+        target_blueprint = self._preferred_document_source_blueprint(
+            blueprints=blueprints,
+            feasibility_profile=feasibility_profile,
+            prefer_grounded_plan=self._prefers_document_grounded_plan_route(request=request, text=text),
+        )
+        if target_blueprint is None:
+            return plan
+        retained_capabilities = [
+            item
+            for item in plan.required_capabilities
+            if item not in {"knowledge-base", "http-service", "builtin-tool", "tool"}
+        ]
+        if feasibility_profile.requires_verification and "llm-review" not in retained_capabilities:
+            retained_capabilities.append("llm-review")
+        if feasibility_profile.requires_iteration:
+            for capability in ("iteration", "loop"):
+                if capability not in retained_capabilities:
+                    retained_capabilities.append(capability)
+        retained_hints = [
+            item
+            for item in plan.strategy_hints
+            if not self._hint_conflicts_with_document_source(item)
+        ]
+        corrective_hints = [
+            "将上传附件和运行时文本视为 `document_source`，不要误判为 `knowledge_source`。",
+            f"优先选择 `required_inputs` 包含 `document_source` 的蓝图：`{target_blueprint.blueprint_id}`。",
+            (
+                "当前任务属于交接/集成/运行手册/轮询规则类落地方案，优先 `document-grounded-plan`，"
+                "缺失时再回退 `long-text-analysis`。"
+                if target_blueprint.build_strategy == "document-grounded-plan"
+                else "当前任务属于纯文档 grounding 分析，优先 `long-text-analysis` 处理上传文档。"
+            ),
+        ]
+        summary = (
+            "这是基于附件文档的落地方案生成任务，应直接使用 `document_source` 工作流处理上传材料并保留文档锚点；"
+            "除非显式提供 dataset 或知识库绑定，否则不应走知识检索蓝图。"
+            if target_blueprint.build_strategy == "document-grounded-plan"
+            else "这是基于附件文档的分析任务，应直接使用 `document_source` 工作流处理上传材料并保持证据锚定；"
+            "除非显式提供 dataset 或知识库绑定，否则不应走知识检索蓝图。"
+        )
+        return replace(
+            plan,
+            summary=summary,
+            task_type=(
+                "document-grounded-plan"
+                if target_blueprint.build_strategy == "document-grounded-plan"
+                else "document-grounded-analysis"
+            ),
+            objective_type=feasibility_profile.objective_type or plan.objective_type,
+            preferred_blueprint_id=target_blueprint.blueprint_id,
+            preferred_build_strategy=target_blueprint.build_strategy,
+            required_inputs=["document_source"],
+            required_capabilities=self._dedupe_sequence(retained_capabilities),
+            intent_tags=self._dedupe_sequence(
+                [
+                    *plan.intent_tags,
+                    "document-source",
+                    (
+                        "document-grounded-plan"
+                        if target_blueprint.build_strategy == "document-grounded-plan"
+                        else "document-grounded-analysis"
+                    ),
+                ]
+            ),
+            strategy_hints=self._dedupe_sequence([*corrective_hints, *retained_hints]),
+        )
+
+    @staticmethod
+    def _hint_conflicts_with_document_source(hint: str) -> bool:
+        lowered = (hint or "").lower()
+        return any(
+            marker in lowered
+            for marker in (
+                "knowledge-native",
+                "knowledge-api",
+                "knowledge source",
+                "knowledge_source",
+                "dataset",
+                "知识库",
+                "数据集",
+                "检索",
+            )
+        )
+
+    def _plan_conflicts_with_pure_document_source(
+        self,
+        *,
+        plan: ExplorationStrategyPlan,
+        request: ExpertTaskRequest,
+        text: str,
+        feasibility_profile,
+    ) -> bool:
+        if not self._has_pure_document_source(request):
+            return False
+        if not self._prefers_document_source_route(request=request, text=text):
+            return False
+        preferred_blueprint = (plan.preferred_blueprint_id or "").strip().lower()
+        preferred_strategy = (plan.preferred_build_strategy or "").strip().lower()
+        if "knowledge_source" in plan.required_inputs:
+            return True
+        if preferred_blueprint in {"knowledge-native-zh", "knowledge-api-zh"}:
+            return True
+        if preferred_strategy in {"knowledge-native", "knowledge-api"}:
+            return True
+        if (
+            self._prefers_document_grounded_plan_route(request=request, text=text)
+            and preferred_strategy in {"complex", "advanced-suite", "http-service", "tool"}
+            and not (feasibility_profile.requires_external_service or feasibility_profile.requires_tooling)
+        ):
+            return True
+        return bool(
+            set(plan.required_capabilities) & {"knowledge-base", "http-service", "builtin-tool", "tool"}
+        ) and not (feasibility_profile.requires_external_service or feasibility_profile.requires_tooling)
+
+    def _preferred_document_source_blueprint(
+        self,
+        *,
+        blueprints: list[CapabilityBlueprint],
+        feasibility_profile,
+        prefer_grounded_plan: bool,
+    ) -> CapabilityBlueprint | None:
+        preferred_strategies = (
+            ["document-grounded-plan", "long-text-analysis"]
+            if prefer_grounded_plan
+            else ["long-text-analysis", "document-grounded-plan"]
+        )
+        for strategy in preferred_strategies:
+            candidate = next(
+                (
+                    item
+                    for item in blueprints
+                    if item.build_strategy == strategy
+                    and self._guard.is_blueprint_feasible(blueprint=item, profile=feasibility_profile)
+                ),
+                None,
+            )
+            if candidate is not None:
+                return candidate
+        return None
 
     def _openclaw_plan_has_corrupted_input_claim(
         self,
@@ -803,6 +1001,26 @@ class TaskRouterService:
                 feasibility_profile,
                 requires_retrieval=False,
             )
+        if (
+            TaskRouterService._has_pure_document_source(request)
+            and TaskRouterService._prefers_document_source_route(request=request, text=text)
+        ):
+            preferred_strategies = (
+                ["document-grounded-plan", "long-text-analysis"]
+                if TaskRouterService._prefers_document_grounded_plan_route(request=request, text=text)
+                else ["long-text-analysis", "document-grounded-plan"]
+            )
+            cleaned_recommended_strategies = [
+                item
+                for item in feasibility_profile.recommended_build_strategies
+                if item not in {"knowledge-native", "knowledge-api"}
+            ]
+            feasibility_profile = replace(
+                feasibility_profile,
+                recommended_build_strategies=TaskRouterService._dedupe_sequence(
+                    [*preferred_strategies, *cleaned_recommended_strategies]
+                ),
+            )
         if not TaskRouterService._requires_explicit_iteration_nodes(text):
             return feasibility_profile
         if not (request.sample_path or request.dataset_id):
@@ -990,9 +1208,26 @@ class TaskRouterService:
     def _has_pure_document_source(request: ExpertTaskRequest) -> bool:
         return request.has_document_source() and not (request.sample_path or request.dataset_id)
 
+    @staticmethod
+    def _dedupe_sequence(items: list[str]) -> list[str]:
+        deduped: list[str] = []
+        seen: set[str] = set()
+        for item in items:
+            normalized = str(item).strip()
+            if not normalized:
+                continue
+            key = normalized.lower()
+            if key in seen:
+                continue
+            seen.add(key)
+            deduped.append(normalized)
+        return deduped
+
     @classmethod
     def _mentions_knowledge_source_request(cls, text: str) -> bool:
         lowered = (text or "").lower()
+        if any(re.search(pattern, lowered, re.IGNORECASE) for pattern in cls.KNOWLEDGE_NEGATION_PATTERNS):
+            return False
         return any(marker in lowered for marker in cls.KNOWLEDGE_ROUTE_HINTS)
 
     @classmethod

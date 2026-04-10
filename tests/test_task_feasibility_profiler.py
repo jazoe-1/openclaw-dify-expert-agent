@@ -95,7 +95,24 @@ def test_profiler_marks_uploaded_document_as_attached_without_forcing_retrieval(
         exploration_memory=None,
     )
 
-    assert profile.knowledge_source_attached is True
+    assert profile.knowledge_source_attached is False
+    assert profile.requires_retrieval is False
+
+
+def test_profiler_respects_negated_knowledge_request_for_document_source_tasks() -> None:
+    profile = TaskFeasibilityProfilerService().profile(
+        request=ExpertTaskRequest(
+            task=(
+                "\u8bf7\u4e25\u683c\u57fa\u4e8e\u9644\u4ef6\u6587\u6863\u8f93\u51fa\u4ea4\u63a5\u65b9\u6848\uff0c"
+                "\u4e0d\u8981\u628a\u4e0a\u4f20\u6587\u6863\u5f53\u6210\u77e5\u8bc6\u5e93\u68c0\u7d22\u4efb\u52a1\u3002"
+            ),
+            app_name="route",
+            document_text="\u670d\u52a1\u7ea6\u5b9a\u4e86 intake/runs \u4e0e runs/{run_id} \u8f6e\u8be2\u5b57\u6bb5\u3002",
+        ),
+        exploration_memory=None,
+    )
+
+    assert profile.knowledge_source_attached is False
     assert profile.requires_retrieval is False
 
 

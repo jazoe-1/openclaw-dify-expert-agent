@@ -1,12 +1,15 @@
 from __future__ import annotations
 
-import re
 from typing import Any
 
 from openclaw_dify_expert_agent.application.services.llm_model_selection import LLMModelSelectionService
 from openclaw_dify_expert_agent.application.services.workflow_spec import WorkflowSpecService
 from openclaw_dify_expert_agent.domain.expert import MODEL_PROFILE_BALANCED_TEXT
 from openclaw_dify_expert_agent.domain.feasibility import TaskFeasibilityProfile
+from openclaw_dify_expert_agent.domain.response_sections import (
+    extract_explicit_response_sections,
+    normalize_response_sections,
+)
 from openclaw_dify_expert_agent.domain.workflow_compile import LONG_TEXT_EXECUTION_AUTO
 from openclaw_dify_expert_agent.domain.workflow_spec import WorkflowSpec, WorkflowSpecResult
 from openclaw_dify_expert_agent.infrastructure.dify.advanced_graphs import (
@@ -48,26 +51,6 @@ EXPLICIT_RESPONSE_SECTION_MARKERS = (
     *MIGRATION_PLAN_RESPONSE_SECTIONS,
     *DEFAULT_LONG_TEXT_RESPONSE_SECTIONS,
 )
-EXPLICIT_SECTION_PATTERNS = (
-    re.compile(
-        r"(?:按|按照|请按|请严格按|必须按|必须严格按)(?:以下)?\s*[:：]?\s*"
-        r"(?P<body>[^\n]{4,160}?)"
-        r"(?:\s*[一二三四五六七八九十0-9]+段)?(?:输出|展开|组织|撰写|回答)"
-    ),
-    re.compile(
-        r"(?:sections?|章节|部分)\s*[:：]?\s*(?P<body>[^\n]{4,160})",
-        re.IGNORECASE,
-    ),
-)
-
-
-def _normalize_response_sections(response_sections: list[str] | None) -> list[str]:
-    normalized: list[str] = []
-    for item in response_sections or []:
-        candidate = str(item).strip()
-        if candidate and candidate not in normalized:
-            normalized.append(candidate)
-    return normalized
 
 
 def _goal_text(validation_inputs: dict[str, Any]) -> str:
@@ -78,35 +61,12 @@ def _goal_text(validation_inputs: dict[str, Any]) -> str:
     )
 
 
+def _normalize_response_sections(response_sections: list[str] | None) -> list[str]:
+    return normalize_response_sections(response_sections)
+
+
 def _explicit_response_sections(goal_text: str) -> list[str]:
-    compact_goal = (goal_text or "").strip()
-    if not compact_goal:
-        return []
-    for pattern in EXPLICIT_SECTION_PATTERNS:
-        for match in pattern.finditer(compact_goal):
-            candidate = str(match.group("body") or "").strip()
-            if not candidate:
-                continue
-            candidate = re.sub(r"[“”\"'`]", "", candidate)
-            parts = [
-                re.sub(r"\s+", " ", item).strip(" ：:;；,.，。 ")
-                for item in re.split(r"[、,，/|；;]+", candidate)
-            ]
-            sections: list[str] = []
-            for item in parts:
-                normalized = re.sub(
-                    r"^(?:第?[一二三四五六七八九十0-9]+(?:段|部分|节|章节)?\s*)",
-                    "",
-                    item,
-                )
-                normalized = re.sub(r"\s*(?:[一二三四五六七八九十0-9]+段)$", "", normalized)
-                normalized = normalized.strip(" ：:;；,.，。 ")
-                if len(normalized) < 2 or len(normalized) > 24 or normalized in sections:
-                    continue
-                sections.append(normalized)
-            if 2 <= len(sections) <= 8:
-                return sections
-    return []
+    return extract_explicit_response_sections(goal_text)
 
 
 def _resolved_response_sections(

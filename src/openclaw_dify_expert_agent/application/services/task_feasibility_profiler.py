@@ -1,4 +1,4 @@
-from __future__ import annotations
+﻿from __future__ import annotations
 
 from dataclasses import replace
 import math
@@ -54,6 +54,21 @@ class TaskFeasibilityProfilerService:
         "资料",
         "证据",
         "依据",
+    )
+    EXPLICIT_RETRIEVAL_REQUEST_MARKERS = (
+        "knowledge",
+        "knowledge base",
+        "dataset",
+        "retrieval",
+        "rag",
+        "知识库",
+        "检索",
+    )
+    RETRIEVAL_NEGATION_PATTERNS = (
+        "(?:\u4e0d\u8981|\u4e0d\u8981\u628a|\u4e0d\u5e94|\u4e0d\u80fd|\u65e0\u9700|\u4e0d\u7528|\u7981\u6b62|\u907f\u514d).{0,24}(?:\u77e5\u8bc6\u5e93|\u68c0\u7d22|dataset|knowledge|retrieval|rag)",
+        "(?:\u77e5\u8bc6\u5e93|\u68c0\u7d22|dataset|knowledge|retrieval|rag).{0,16}(?:\u4efb\u52a1|\u6a21\u5f0f|\u8def\u5f84|\u6d41\u7a0b)?(?:\u4e0d\u5e94|\u4e0d\u80fd|\u65e0\u9700|\u4e0d\u7528|\u7981\u6b62)",
+        "(?:\u4e0d\u8981|\u4e0d\u8981\u628a|avoid|do not|don't|not).{0,24}(?:knowledge|retrieval|dataset|rag)",
+        "(?:not a|without).{0,16}(?:knowledge|retrieval|dataset|rag)",
     )
     ITERATION_MARKERS = (
         "batch",
@@ -206,19 +221,17 @@ class TaskFeasibilityProfilerService:
         )
         direct_prompt_tokens = request_tokens + source_tokens
         batch_size_hint = self._batch_size_hint(normalized_task)
-        knowledge_source_attached = bool(
-            request.sample_path
-            or request.dataset_id
-            or request.document_text
-            or request.runtime_files
-        )
-        retrieval_source_attached = bool(request.sample_path or request.dataset_id)
+        knowledge_source_attached = bool(request.sample_path or request.dataset_id)
+        retrieval_source_attached = knowledge_source_attached
         text_suggests_retrieval = self._contains_any(normalized_task, self.RETRIEVAL_MARKERS)
-        if request.document_text and not retrieval_source_attached:
+        if request.has_document_source() and not retrieval_source_attached:
             text_suggests_retrieval = text_suggests_retrieval and self._contains_any(
                 normalized_task,
-                ("knowledge", "knowledge base", "dataset", "retrieval", "rag", "证据", "知识库", "检索"),
+                self.EXPLICIT_RETRIEVAL_REQUEST_MARKERS,
             )
+        retrieval_negated = self._negates_retrieval_request(normalized_task)
+        if retrieval_negated and not retrieval_source_attached:
+            text_suggests_retrieval = False
 
         requires_retrieval = (
             retrieval_source_attached
@@ -243,6 +256,8 @@ class TaskFeasibilityProfilerService:
             request=request,
             normalized_task=normalized_task,
         )
+        if document_planning_request and request.has_document_source() and not retrieval_source_attached and retrieval_negated:
+            requires_retrieval = False
         if document_planning_request:
             requires_external_service = bool(request.service_url_template)
             requires_tooling = bool(request.tool_name or request.provider_id)
@@ -831,6 +846,11 @@ class TaskFeasibilityProfilerService:
     def _contains_any(text: str, markers: tuple[str, ...]) -> bool:
         lowered = text.lower()
         return any(marker.lower() in lowered for marker in markers)
+
+    @classmethod
+    def _negates_retrieval_request(cls, text: str) -> bool:
+        lowered = text.lower()
+        return any(re.search(pattern, lowered, re.IGNORECASE) for pattern in cls.RETRIEVAL_NEGATION_PATTERNS)
 
     @staticmethod
     def _looks_like_long_token_request(text: str) -> bool:

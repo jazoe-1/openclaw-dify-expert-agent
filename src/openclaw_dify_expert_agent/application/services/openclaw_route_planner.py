@@ -1,11 +1,17 @@
 from __future__ import annotations
 
-import json
-import re
 from typing import Any
 
 from openclaw_dify_expert_agent.application.services.dify_capability_surface import (
     DifyCapabilitySurfaceService,
+)
+from openclaw_dify_expert_agent.application.services.json_like_object_parser import (
+    decode_json_like_bool,
+    decode_json_like_float,
+    decode_json_like_string,
+    decode_json_like_string_list,
+    extract_json_like_field,
+    parse_first_json_object,
 )
 from openclaw_dify_expert_agent.application.services.prompt_utils import compact_json
 from openclaw_dify_expert_agent.application.services.weak_execution_contract import (
@@ -18,6 +24,22 @@ from openclaw_dify_expert_agent.infrastructure.openclaw.client import OpenClawCl
 
 
 class OpenClawRoutePlannerService:
+    PLAN_FIELDS = [
+        "summary",
+        "task_type",
+        "objective_type",
+        "preferred_blueprint_id",
+        "preferred_build_strategy",
+        "should_reuse_existing",
+        "required_inputs",
+        "required_capabilities",
+        "intent_tags",
+        "strategy_hints",
+        "risks",
+        "recommended_model_profile",
+        "confidence",
+    ]
+
     def __init__(self, openclaw: OpenClawClient) -> None:
         self._openclaw = openclaw
         self._capability_surface = DifyCapabilitySurfaceService()
@@ -129,13 +151,18 @@ class OpenClawRoutePlannerService:
             "block_types": [] if exploration_memory is None else exploration_memory.block_types,
         }
         capability_surface = self._capability_surface.from_memory(exploration_memory)
+        source_context = self._request_source_context(request)
         request_payload = {
             "task": request.task,
             "validation_query": request.validation_query,
             "sample_path": request.sample_path,
             "dataset_id": request.dataset_id,
+            "knowledge_source_attached": source_context["knowledge_source_attached"],
             "document_text_present": bool((request.document_text or "").strip()),
             "document_text_chars": len(request.document_text or ""),
+            "has_document_source": source_context["has_document_source"],
+            "has_pure_document_source": source_context["has_pure_document_source"],
+            "document_source_mode": source_context["document_source_mode"],
             "runtime_file_count": len(request.runtime_files),
             "runtime_file_kinds": request.runtime_file_kinds(),
             "workflow_mode": request.workflow_mode,
@@ -167,7 +194,15 @@ class OpenClawRoutePlannerService:
             "2. Keep OpenClaw free to explore, but do not violate the feasibility_profile or capability_surface.\n"
             "3. Prefer reuse only when an existing artifact is strategy-compatible with the current workload and contract.\n"
             "4. Prefer the smallest workflow that can still satisfy result quality, evidence, and execution requirements.\n"
-            "5. If no feasible direct route exists, explain it in risks and choose the nearest feasible blueprint.\n\n"
+            "5. If no feasible direct route exists, explain it in risks and choose the nearest feasible blueprint.\n"
+            "6. Respect source types: attached documents and runtime text files are `document_source`; dataset/sample "
+            "bindings are `knowledge_source`.\n"
+            "7. If `has_pure_document_source=true`, do not set `required_inputs` to `knowledge_source` and do not "
+            "prefer `knowledge-native` or `knowledge-api` blueprints unless the task explicitly asks for dataset or "
+            "knowledge-base retrieval.\n"
+            "8. For handover, integration plan, migration plan, runbook, polling rule, status contract, or "
+            "implementation-plan tasks grounded in attached documents, prefer `document-grounded-plan`, with "
+            "`long-text-analysis` as the fallback.\n\n"
             "JSON schema:\n"
             '{"summary":"","task_type":"","objective_type":"","preferred_blueprint_id":null,'
             '"preferred_build_strategy":null,"should_reuse_existing":true,"required_inputs":[],'
@@ -190,6 +225,25 @@ class OpenClawRoutePlannerService:
         )
 
     @staticmethod
+    def _request_source_context(request) -> dict[str, object]:
+        has_document_source = request.has_document_source()
+        knowledge_source_attached = bool(request.sample_path or request.dataset_id)
+        if has_document_source and knowledge_source_attached:
+            document_source_mode = "mixed_sources"
+        elif has_document_source:
+            document_source_mode = "pure_document_source"
+        elif knowledge_source_attached:
+            document_source_mode = "knowledge_source"
+        else:
+            document_source_mode = "none"
+        return {
+            "has_document_source": has_document_source,
+            "has_pure_document_source": has_document_source and not knowledge_source_attached,
+            "knowledge_source_attached": knowledge_source_attached,
+            "document_source_mode": document_source_mode,
+        }
+
+    @staticmethod
     def _extract_openclaw_text(payload: dict[str, Any]) -> str:
         result = payload.get("result")
         if not isinstance(result, dict):
@@ -205,17 +259,64 @@ class OpenClawRoutePlannerService:
         return "\n".join(texts).strip()
 
     def _parse_plan(self, text: str) -> ExplorationStrategyPlan | None:
-        candidate = text.strip()
-        if not candidate:
-            return None
-        if not candidate.startswith("{"):
-            match = re.search(r"\{.*\}", candidate, re.DOTALL)
-            if match:
-                candidate = match.group(0)
-        try:
-            payload = json.loads(candidate)
-        except json.JSONDecodeError:
-            return None
+        payload = parse_first_json_object(text)
+        if not isinstance(payload, dict):
+            payload = self._recover_plan_payload(text)
         if not isinstance(payload, dict):
             return None
         return ExplorationStrategyPlan.from_mapping(payload)
+
+    def _recover_plan_payload(self, text: str) -> dict[str, Any] | None:
+        payload: dict[str, Any] = {}
+        string_fields = {
+            "summary",
+            "task_type",
+            "objective_type",
+            "preferred_blueprint_id",
+            "preferred_build_strategy",
+            "recommended_model_profile",
+        }
+        list_fields = {
+            "required_inputs",
+            "required_capabilities",
+            "intent_tags",
+            "strategy_hints",
+            "risks",
+        }
+        for field_name in self.PLAN_FIELDS:
+            raw_value = extract_json_like_field(text, field_name=field_name, field_names=self.PLAN_FIELDS)
+            if raw_value is None:
+                continue
+            if field_name in string_fields:
+                decoded = decode_json_like_string(raw_value)
+                if decoded is not None:
+                    payload[field_name] = decoded
+                continue
+            if field_name == "should_reuse_existing":
+                decoded = decode_json_like_bool(raw_value)
+                if decoded is not None:
+                    payload[field_name] = decoded
+                continue
+            if field_name == "confidence":
+                decoded = decode_json_like_float(raw_value)
+                if decoded is not None:
+                    payload[field_name] = decoded
+                continue
+            if field_name in list_fields:
+                payload[field_name] = decode_json_like_string_list(raw_value)
+        if not self._has_recoverable_plan_signal(payload):
+            return None
+        return payload
+
+    @staticmethod
+    def _has_recoverable_plan_signal(payload: dict[str, Any]) -> bool:
+        if not payload:
+            return False
+        signal_keys = {
+            "preferred_blueprint_id",
+            "preferred_build_strategy",
+            "required_inputs",
+            "required_capabilities",
+            "strategy_hints",
+        }
+        return any(key in payload for key in signal_keys)

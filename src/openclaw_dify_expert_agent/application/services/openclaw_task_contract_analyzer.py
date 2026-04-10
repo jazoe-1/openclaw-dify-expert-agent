@@ -1,11 +1,18 @@
 from __future__ import annotations
 
-import json
-import re
 from typing import Any
 
 from openclaw_dify_expert_agent.application.services.dify_capability_surface import (
     DifyCapabilitySurfaceService,
+)
+from openclaw_dify_expert_agent.application.services.json_like_object_parser import (
+    decode_json_like_bool,
+    decode_json_like_float,
+    decode_json_like_int,
+    decode_json_like_string,
+    decode_json_like_string_list,
+    extract_json_like_field,
+    parse_first_json_object,
 )
 from openclaw_dify_expert_agent.application.services.prompt_utils import compact_json
 from openclaw_dify_expert_agent.domain.expert import ExpertTaskRequest, ExplorationMemory
@@ -15,6 +22,33 @@ from openclaw_dify_expert_agent.infrastructure.openclaw.client import OpenClawCl
 
 
 class OpenClawTaskContractAnalyzerService:
+    CONTRACT_FIELDS = [
+        "summary",
+        "objective_type",
+        "risk_level",
+        "workload_scale",
+        "batch_size_hint",
+        "requires_chunking",
+        "requires_retrieval",
+        "requires_iteration",
+        "requires_external_service",
+        "requires_tooling",
+        "requires_grounding",
+        "requires_verification",
+        "requires_structured_output",
+        "requires_side_effect_execution",
+        "requires_multimodal_preprocessing",
+        "pure_llm_path_allowed",
+        "small_model_direct_answer_allowed",
+        "safe_direct_model_profile",
+        "recommended_build_strategies",
+        "forbidden_build_strategies",
+        "intent_markers",
+        "warnings",
+        "reasoning",
+        "confidence",
+    ]
+
     def __init__(self, openclaw: OpenClawClient) -> None:
         self._openclaw = openclaw
         self._capability_surface = DifyCapabilitySurfaceService()
@@ -76,6 +110,7 @@ class OpenClawTaskContractAnalyzerService:
         request: ExpertTaskRequest,
         exploration_memory: ExplorationMemory | None,
     ) -> str:
+        source_context = self._request_source_context(request)
         memory_payload = {
             "dataset_count": 0 if exploration_memory is None else len(exploration_memory.datasets),
             "tool_counts": {} if exploration_memory is None else {
@@ -89,8 +124,12 @@ class OpenClawTaskContractAnalyzerService:
             "validation_query": request.validation_query,
             "sample_path": request.sample_path,
             "dataset_id": request.dataset_id,
+            "knowledge_source_attached": source_context["knowledge_source_attached"],
             "document_text_present": bool((request.document_text or "").strip()),
             "document_text_chars": len(request.document_text or ""),
+            "has_document_source": source_context["has_document_source"],
+            "has_pure_document_source": source_context["has_pure_document_source"],
+            "document_source_mode": source_context["document_source_mode"],
             "runtime_file_count": len(request.runtime_files),
             "runtime_file_kinds": request.runtime_file_kinds(),
             "workflow_mode": request.workflow_mode,
@@ -124,7 +163,13 @@ class OpenClawTaskContractAnalyzerService:
             "7. Only allow `pure_llm_path_allowed=true` when the task can reasonably be solved in one direct answer "
             "without retrieval, chunking, verification, or side effects.\n"
             "8. Only allow `small_model_direct_answer_allowed=true` when the task is both simple and the direct-input "
-            "path is still valid.\n\n"
+            "path is still valid.\n"
+            "9. Treat attached documents, normalized `document_text`, and runtime text files as `document_source`.\n"
+            "10. If `has_pure_document_source=true` and there is no dataset/sample binding, do not set "
+            "`requires_retrieval=true` unless the task explicitly asks for knowledge-base or dataset retrieval.\n"
+            "11. For handover, integration plan, migration plan, runbook, polling rule, status contract, or "
+            "implementation-plan tasks grounded only in attached documents, prefer `document-grounded-plan` or "
+            "`long-text-analysis` in `recommended_build_strategies` instead of `knowledge-native` or `knowledge-api`.\n\n"
             "JSON schema:\n"
             '{"summary":"","objective_type":null,"risk_level":null,"workload_scale":null,'
             '"batch_size_hint":1,"requires_chunking":false,"requires_retrieval":false,'
@@ -143,6 +188,25 @@ class OpenClawTaskContractAnalyzerService:
         )
 
     @staticmethod
+    def _request_source_context(request: ExpertTaskRequest) -> dict[str, object]:
+        has_document_source = request.has_document_source()
+        knowledge_source_attached = bool(request.sample_path or request.dataset_id)
+        if has_document_source and knowledge_source_attached:
+            document_source_mode = "mixed_sources"
+        elif has_document_source:
+            document_source_mode = "pure_document_source"
+        elif knowledge_source_attached:
+            document_source_mode = "knowledge_source"
+        else:
+            document_source_mode = "none"
+        return {
+            "has_document_source": has_document_source,
+            "has_pure_document_source": has_document_source and not knowledge_source_attached,
+            "knowledge_source_attached": knowledge_source_attached,
+            "document_source_mode": document_source_mode,
+        }
+
+    @staticmethod
     def _extract_openclaw_text(payload: dict[str, Any]) -> str:
         result = payload.get("result")
         if not isinstance(result, dict):
@@ -158,17 +222,86 @@ class OpenClawTaskContractAnalyzerService:
         return "\n".join(texts).strip()
 
     def _parse_contract(self, text: str) -> TaskContractInference | None:
-        candidate = text.strip()
-        if not candidate:
-            return None
-        if not candidate.startswith("{"):
-            match = re.search(r"\{.*\}", candidate, re.DOTALL)
-            if match:
-                candidate = match.group(0)
-        try:
-            payload = json.loads(candidate)
-        except json.JSONDecodeError:
-            return None
+        payload = parse_first_json_object(text)
+        if not isinstance(payload, dict):
+            payload = self._recover_contract_payload(text)
         if not isinstance(payload, dict):
             return None
         return TaskContractInference.from_mapping(payload)
+
+    def _recover_contract_payload(self, text: str) -> dict[str, Any] | None:
+        payload: dict[str, Any] = {}
+        string_fields = {
+            "summary",
+            "objective_type",
+            "risk_level",
+            "workload_scale",
+            "safe_direct_model_profile",
+        }
+        bool_fields = {
+            "requires_chunking",
+            "requires_retrieval",
+            "requires_iteration",
+            "requires_external_service",
+            "requires_tooling",
+            "requires_grounding",
+            "requires_verification",
+            "requires_structured_output",
+            "requires_side_effect_execution",
+            "requires_multimodal_preprocessing",
+            "pure_llm_path_allowed",
+            "small_model_direct_answer_allowed",
+        }
+        list_fields = {
+            "recommended_build_strategies",
+            "forbidden_build_strategies",
+            "intent_markers",
+            "warnings",
+            "reasoning",
+        }
+        for field_name in self.CONTRACT_FIELDS:
+            raw_value = extract_json_like_field(text, field_name=field_name, field_names=self.CONTRACT_FIELDS)
+            if raw_value is None:
+                continue
+            if field_name in string_fields:
+                decoded = decode_json_like_string(raw_value)
+                if decoded is not None:
+                    payload[field_name] = decoded
+                continue
+            if field_name in bool_fields:
+                decoded = decode_json_like_bool(raw_value)
+                if decoded is not None:
+                    payload[field_name] = decoded
+                continue
+            if field_name == "batch_size_hint":
+                decoded = decode_json_like_int(raw_value)
+                if decoded is not None:
+                    payload[field_name] = decoded
+                continue
+            if field_name == "confidence":
+                decoded = decode_json_like_float(raw_value)
+                if decoded is not None:
+                    payload[field_name] = decoded
+                continue
+            if field_name in list_fields:
+                payload[field_name] = decode_json_like_string_list(raw_value)
+        if not self._has_recoverable_contract_signal(payload):
+            return None
+        return payload
+
+    @staticmethod
+    def _has_recoverable_contract_signal(payload: dict[str, Any]) -> bool:
+        if not payload:
+            return False
+        signal_keys = {
+            "objective_type",
+            "risk_level",
+            "workload_scale",
+            "requires_chunking",
+            "requires_retrieval",
+            "requires_grounding",
+            "requires_structured_output",
+            "recommended_build_strategies",
+            "forbidden_build_strategies",
+        }
+        return any(key in payload for key in signal_keys)

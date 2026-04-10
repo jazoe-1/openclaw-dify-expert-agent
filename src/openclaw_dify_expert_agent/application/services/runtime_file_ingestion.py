@@ -3,6 +3,7 @@ from __future__ import annotations
 import csv
 import json
 import mimetypes
+import re
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
@@ -100,6 +101,13 @@ class RuntimeFileIngestionService:
         "问答",
     )
 
+    KNOWLEDGE_NEGATION_PATTERNS = (
+        r"(?:不要|不要把|不应|不能|无需|不用|禁止|避免).{0,24}(?:知识库|检索|dataset|knowledge|retrieval|rag)",
+        r"(?:知识库|检索|dataset|knowledge|retrieval|rag).{0,16}(?:任务|模式|路径|流程)?(?:不应|不能|无需|不用|禁止)",
+        r"(?:不要|不要把|avoid|do not|don't|not).{0,24}(?:knowledge|retrieval|dataset|rag)",
+        r"(?:not a|without).{0,16}(?:knowledge|retrieval|dataset|rag)",
+    )
+
     def __init__(self, *, max_document_chars: int = 220_000) -> None:
         self._max_document_chars = max(20_000, max_document_chars)
 
@@ -154,12 +162,18 @@ class RuntimeFileIngestionService:
         )
 
     def _looks_like_document_task(self, request: ExpertTaskRequest) -> bool:
-        text = f"{request.task}\n{request.validation_query}".lower()
+        text = self._request_text(request)
         return any(marker.lower() in text for marker in self.DOCUMENT_TASK_MARKERS)
 
     def _looks_like_knowledge_task(self, request: ExpertTaskRequest) -> bool:
-        text = f"{request.task}\n{request.validation_query}".lower()
+        text = self._request_text(request)
+        if any(re.search(pattern, text, re.IGNORECASE) for pattern in self.KNOWLEDGE_NEGATION_PATTERNS):
+            return False
         return any(marker.lower() in text for marker in self.KNOWLEDGE_TASK_MARKERS)
+
+    @staticmethod
+    def _request_text(request: ExpertTaskRequest) -> str:
+        return f"{request.task}\n{request.validation_query}".lower()
 
     def _normalize_reference(self, item: RuntimeFileReference) -> RuntimeFileReference:
         if item.mime_type and item.file_kind and item.name:

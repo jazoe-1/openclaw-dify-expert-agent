@@ -138,3 +138,19 @@ def test_packager_code_matches_section_headings_when_internal_spaces_are_missing
     assert structured_output["Dify 工作流设计"].startswith("预置 `POST /api/v1/agent/intake/runs`")
     assert structured_output["风险与边界"].startswith("若 `updated_at` 长时间不变")
     assert structured_output["_meta"]["missing_sections"] == []
+
+
+def test_packager_code_normalizes_section_suffixes_for_markdown_headings_and_json_keys() -> None:
+    namespace: dict[str, object] = {}
+    exec(_packager_code(["风险与边界"]), namespace)
+
+    markdown_result = namespace["main"](
+        "### 风险与边界六部分\n"
+        "若 `updated_at` 长时间不变，则按疑似卡死处理。"
+    )
+    json_result = namespace["main"]('{"风险与边界六部分":"若 `updated_at` 长时间不变，则按疑似卡死处理。"}')
+
+    assert markdown_result["structured_output"]["风险与边界"].startswith("若 `updated_at` 长时间不变")
+    assert markdown_result["structured_output"]["_meta"]["missing_sections"] == []
+    assert json_result["structured_output"]["风险与边界"].startswith("若 `updated_at` 长时间不变")
+    assert json_result["structured_output"]["_meta"]["missing_sections"] == []

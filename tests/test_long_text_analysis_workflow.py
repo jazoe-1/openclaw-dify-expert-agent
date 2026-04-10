@@ -218,3 +218,36 @@ def test_long_text_analysis_workflow_infers_custom_sections_from_analysis_goal()
         assert section in packager_code
     assert "批次结论" in final_prompt
     assert "GET /api/v1/agent/runs/{run_id}" in final_prompt
+
+
+def test_long_text_analysis_workflow_strips_trailing_part_count_suffix_from_last_section() -> None:
+    client = FakeDifyClient()
+    service = LongTextAnalysisWorkflowService(client)
+
+    result = service.build_and_validate(
+        app_name="Handover Plan Workflow",
+        validation_inputs={
+            "document_text": (
+                "文档说明了 intake/runs、runs/{run_id}、result、artifacts 接口，"
+                "以及 status、stage、updated_at、progress、event_cursor 的轮询判断规则。"
+            ),
+            "analysis_goal": (
+                "请严格按项目边界与职责、最小状态契约、Dify 工作流设计、轮询退出规则、"
+                "后端改造清单、风险与边界六部分输出交接与日志驱动轮询方案。"
+            ),
+        },
+        publish=False,
+    )
+
+    assert result.run_status == "succeeded"
+    assert client.synced_graph is not None
+
+    final_node = next(node for node in client.synced_graph["nodes"] if node.get("id") == "llm_final_1")
+    packager_node = next(node for node in client.synced_graph["nodes"] if node.get("id") == "code_packager_1")
+    final_prompt = final_node["data"]["prompt_template"][0]["text"]
+    packager_code = packager_node["data"]["code"]
+
+    assert "风险与边界六部分" not in final_prompt
+    assert "风险与边界六部分" not in packager_code
+    assert "风险与边界" in final_prompt
+    assert "风险与边界" in packager_code

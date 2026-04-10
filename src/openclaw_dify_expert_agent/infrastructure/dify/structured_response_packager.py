@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 from typing import Any
 
+from openclaw_dify_expert_agent.domain.response_sections import normalize_response_sections
 
 def apply_structured_response_packager(
     *,
@@ -16,7 +17,7 @@ def apply_structured_response_packager(
     position_x: int = 0,
     position_y: int = 0,
 ) -> dict[str, Any]:
-    sections = [str(item).strip() for item in response_sections if str(item).strip()]
+    sections = normalize_response_sections(response_sections)
     if not sections:
         return graph
 
@@ -109,8 +110,21 @@ def _packager_code(response_sections: list[str]) -> str:
         "    if isinstance(value, (dict, list)):\n"
         "        return value\n"
         "    return _to_text(value)\n\n"
+        "def _strip_section_count_suffix(value):\n"
+        "    text = _to_text(value)\n"
+        "    if not text:\n"
+        "        return ''\n"
+        "    text = re.sub(r'\\s+', ' ', text).strip()\n"
+        "    text = re.sub(\n"
+        "        r'\\s*(?:第?\\s*)?[一二三四五六七八九十百零两0-9]+\\s*(?:段|部分)\\s*'\n"
+        "        r'(?:输出|展开|组织|撰写|回答)?\\s*$',\n"
+        "        '',\n"
+        "        text,\n"
+        "    )\n"
+        "    text = re.sub(r'\\s*(?:输出|展开|组织|撰写|回答)\\s*$', '', text)\n"
+        "    return text.strip()\n\n"
         "def _compact_key(value):\n"
-        "    return re.sub(r'[^0-9a-zA-Z\\u4e00-\\u9fff]+', '', value or '').lower()\n\n"
+        "    return re.sub(r'[^0-9a-zA-Z\\u4e00-\\u9fff]+', '', _strip_section_count_suffix(value)).lower()\n\n"
         "def _from_json(raw_text):\n"
         "    candidate = (raw_text or '').strip()\n"
         "    if not candidate:\n"
@@ -146,6 +160,7 @@ def _packager_code(response_sections: list[str]) -> str:
         "    return re.compile(\n"
         "        r'(?im)^(?:[-*#>\\d\\.\\s]*)?(?:\\*\\*)?'\n"
         "        + _flexible_section_name(section)\n"
+        "        + r'(?:\\s*(?:第?\\s*)?[一二三四五六七八九十百零两0-9]+\\s*(?:段|部分))?'\n"
         "        + r'(?:\\*\\*)?(?:\\s*[:：]\\s*|\\s*$)'\n"
         "    )\n\n"
         "def _strip_trailing_separators(text):\n"

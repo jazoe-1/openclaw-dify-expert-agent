@@ -123,6 +123,17 @@ def _complex_blueprint() -> CapabilityBlueprint:
     )
 
 
+def _document_grounded_plan_blueprint() -> CapabilityBlueprint:
+    return CapabilityBlueprint(
+        blueprint_id="document-grounded-plan-zh",
+        title="文档落地方案工作流",
+        summary="基于附件文档输出可执行方案",
+        scenario="document-grounded-plan",
+        build_strategy="document-grounded-plan",
+        required_capabilities=["document-analysis"],
+    )
+
+
 def _route() -> TaskRouteDecision:
     return TaskRouteDecision(
         action=TASK_ROUTE_BUILD_BLUEPRINT,
@@ -571,6 +582,67 @@ def test_quality_evaluator_requires_sections_when_user_explicitly_requests_them(
     assert signal_map["task_alignment"].passed is True
     assert signal_map["scenario_alignment"].passed is False
     assert evaluation.passed is False
+
+
+def test_quality_evaluator_infers_explicit_sections_from_validation_query_for_document_plan() -> None:
+    service = ExpertQualityEvaluatorService()
+
+    evaluation = service.evaluate(
+        request=ExpertTaskRequest(
+            task="请严格基于附件文档，为项目接手人与实施工程师输出一份可直接执行的交接与日志驱动轮询方案。不要把上传文档当成知识库检索任务。",
+            app_name="handover",
+            validation_query=(
+                "请严格按项目边界与职责、最小状态契约、Dify 工作流设计、轮询退出规则、"
+                "后端改造清单、风险与边界六部分输出交接与日志驱动轮询方案。"
+            ),
+            enable_openclaw_evaluation=False,
+        ),
+        route=_route_with_profile(
+            objective_type="grounded_analysis",
+            requires_grounding=True,
+            requires_structured_output=True,
+            pure_llm_path_allowed=False,
+        ),
+        blueprint=_document_grounded_plan_blueprint(),
+        workflow_result=WorkflowSpecResult(
+            app_id="app-1",
+            app_name="handover",
+            mode="workflow",
+            draft_hash="draft-1",
+            run_status="succeeded",
+            run_outputs={
+                "text": (
+                    "**项目边界与职责**\n"
+                    "Dify 只负责编排与展示，后端负责任务执行链路。依据：POST /api/v1/agent/intake/runs。\n\n"
+                    "**最小状态契约**\n"
+                    "轮询至少需要 status、stage、updated_at、progress、event_cursor。\n\n"
+                    "**Dify 工作流设计**\n"
+                    "先提交任务，再轮询 GET /api/v1/agent/runs/{run_id}，最后读取 terminal 结果。\n\n"
+                    "**轮询退出规则**\n"
+                    "依据 continue_wait、next_poll_after_s、terminal_reason 判断继续等待还是退出。\n\n"
+                    "**后端改造清单**\n"
+                    "补充 run_id 持久化、event_cursor 增量推进与异常态落库。\n\n"
+                    "**风险与边界**\n"
+                    "若 updated_at 长时间不变，则应判定为疑似卡死并停止继续轮询。"
+                ),
+                "structured_output": {
+                    "项目边界与职责": "依据：POST /api/v1/agent/intake/runs。",
+                    "最小状态契约": "依据：status、stage、updated_at、progress、event_cursor。",
+                    "Dify 工作流设计": "依据：GET /api/v1/agent/runs/{run_id}。",
+                    "轮询退出规则": "依据：continue_wait、next_poll_after_s、terminal_reason。",
+                    "后端改造清单": "依据：run_id、event_cursor。",
+                    "风险与边界": "依据：updated_at。",
+                },
+            },
+        ),
+    )
+
+    signal_map = {item.name: item for item in evaluation.signals}
+    assert signal_map["task_alignment"].passed is True
+    assert signal_map["scenario_alignment"].passed is True
+    assert signal_map["task_alignment"].metadata["requested_sections"][-1] == "风险与边界"
+    assert "风险与边界" in signal_map["scenario_alignment"].metadata["matched_sections"]
+    assert evaluation.passed is True
 
 
 def test_quality_evaluator_blocks_grounded_task_without_evidence() -> None:

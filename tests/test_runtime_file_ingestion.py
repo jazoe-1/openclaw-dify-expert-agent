@@ -39,3 +39,21 @@ def test_runtime_file_ingestion_assigns_sample_path_for_knowledge_like_file_task
     )
 
     assert prepared.request.sample_path == str(sample)
+
+
+def test_runtime_file_ingestion_does_not_promote_negated_knowledge_task_to_sample_path(tmp_path: Path) -> None:
+    sample = tmp_path / "handover.md"
+    sample.write_text("交接文档正文", encoding="utf-8")
+    service = RuntimeFileIngestionService()
+
+    prepared = service.normalize_request(
+        ExpertTaskRequest(
+            task="请严格基于上传文档输出交接方案，不要把上传文档当成知识库检索任务。",
+            app_name="document-plan",
+            runtime_files=[RuntimeFileReference(path=str(sample))],
+        )
+    )
+
+    assert prepared.request.sample_path is None
+    assert prepared.request.document_text is not None
+    assert "交接文档正文" in prepared.request.document_text
